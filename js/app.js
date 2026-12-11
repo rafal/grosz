@@ -230,8 +230,8 @@ function renderSettings() {
     </section>
     <section class="card">
       <h3>Import from 1Money</h3>
-      <p class="muted">In 1Money export to CSV, then pick the file. Importing the same or a newer export again only adds what is new.</p>
-      <input type="file" id="imp-file" accept=".csv,text/csv,text/comma-separated-values,text/plain">
+      <p class="muted">In 1Money export to CSV, then pick the file (1Money may name it 1Money.html, that is fine). Importing the same or a newer export again only adds what is new.</p>
+      <input type="file" id="imp-file">
       ${p ? `<div class="preview">
         ${p.error ? `<p class="neg">${esc(p.error)}</p>` : `
         <p><b>${p.rows.length}</b> transactions in file (${esc(p.range)}).<br>

@@ -32,7 +32,7 @@ Moving to iOS later: install on the iPhone, paste a token and sync. Without sync
 
 ## Importing from 1Money
 
-1. In 1Money, export transactions to CSV.
+1. In 1Money, export transactions to CSV. 1Money may save it as `1Money.html`, it is still CSV and imports fine. The `1Money_BACKUP_…` file is 1Money's own database for restoring into 1Money, not something Grosz reads.
 2. In Grosz go to **Settings → Import from 1Money** and pick the file. A preview shows how many rows are new and how many were already imported before anything is written.
 
 You can keep using 1Money and import a newer export at any time. Only transactions not yet imported are added.

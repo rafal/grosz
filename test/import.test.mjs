@@ -120,3 +120,29 @@ test('legacy layout where income comes from the category is still read correctly
   const text = [HEADER, '01.11.2026,Expense,Karta,Groceries,5,PLN,5,PLN,,', '10.11.2026,Income,Salary,Karta,100,PLN,100,PLN,,'].join('\n');
   assert.equal(parse1Money(text).rows[1].category, 'Salary');
 });
+
+test('Polish 1Money export: localised headers, types and balance table', () => {
+  const text = [
+    '\uFEFF"DATA","TYP","Z KONTA","NA KONTO/DO KATEGORII","KWOTA","WALUTA","KWOTA 2","WALUTA 2","ETYKIETY","NOTATKI"',
+    '"05.03.2026","Wydatek","Portfel","Artykuły spożywcze","12","PLN","12","PLN","","Sklep "',
+    '"4.3.2026","Przychód","Portfel","Zwrot","7","PLN","7","PLN","","Zwrot "',
+    '"4.3.2026","Wydatek","Portfel","Dom ","30","PLN","30","PLN","","Żarówki "',
+    '"",""', '"",""',
+    '"NAZWA","SALDO","WALUTA"',
+    '"Portfel","100","PLN"',
+    '"Konto","0","PLN"',
+    '"",""',
+  ].join('\n');
+  const p = parse1Money(text);
+  assert.equal(p.skipped, 0);
+  assert.deepEqual(p.rows.map((r) => [r.date, r.type, r.category, r.amount, r.note]), [
+    ['2026-03-05', 'expense', 'Artykuły spożywcze', 1200, 'Sklep'],
+    ['2026-03-04', 'income', 'Zwrot', 700, 'Zwrot'],
+    ['2026-03-04', 'expense', 'Dom', 3000, 'Żarówki'],
+  ]);
+});
+
+test('unknown header language falls back to 1Money column order', () => {
+  const text = ['"D","T","F","C","A","CUR","A2","CUR2","TAGS","N"', '"1.2.2026","Expense","Karta","Food","5","PLN","5","PLN","","x"'].join('\n');
+  assert.deepEqual(parse1Money(text).rows.map((r) => [r.category, r.note]), [['Food', 'x']]);
+});

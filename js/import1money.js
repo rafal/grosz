@@ -78,34 +78,46 @@ export function parseDate(s, order = 'DMY') {
 
 const norm = (s) => String(s ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
 
+// 1Money localises its headers (DATA, TYP, Z KONTA, NA KONTO/DO KATEGORII, KWOTA...) but keeps the
+// column order, so any header not recognised by name falls back to its fixed position.
+const POSITION = { date: 0, type: 1, from: 2, to: 3, amount: 4, currency: 5, notes: 9 };
+const NAMES = {
+  date: ['DATE', 'DATA', 'DATUM', 'FECHA', 'ДАТА'],
+  type: ['TYPE', 'TYP', 'TIPO', 'ТИП'],
+  from: ['FROM ACCOUNT', 'FROM', 'Z KONTA'],
+  to: ['TO ACCOUNT / TO CATEGORY', 'TO ACCOUNT/TO CATEGORY', 'NA KONTO/DO KATEGORII', 'NA KONTO / DO KATEGORII', 'TO CATEGORY', 'TO', 'CATEGORY'],
+  amount: ['AMOUNT', 'KWOTA', 'BETRAG', 'IMPORTE', 'СУММА'],
+  currency: ['CURRENCY', 'WALUTA', 'WÄHRUNG', 'MONEDA', 'ВАЛЮТА'],
+  notes: ['NOTES', 'NOTE', 'NOTATKI', 'NOTIZEN', 'NOTAS', 'ЗАМЕТКИ', 'COMMENT'],
+};
+
 function findColumns(header) {
   const h = header.map(norm);
-  const find = (...names) => h.findIndex((x) => names.includes(x));
-  const findStart = (prefix) => h.findIndex((x) => x.startsWith(prefix));
-  return {
-    date: find('DATE', 'DATA'),
-    type: find('TYPE', 'TYP'),
-    from: find('FROM ACCOUNT', 'FROM'),
-    to: findStart('TO ACCOUNT') >= 0 ? findStart('TO ACCOUNT') : find('TO CATEGORY', 'TO', 'CATEGORY'),
-    amount: find('AMOUNT', 'KWOTA'),
-    currency: find('CURRENCY', 'WALUTA'),
-    notes: find('NOTES', 'NOTE', 'NOTATKI', 'COMMENT'),
-  };
+  const out = {};
+  for (const [key, names] of Object.entries(NAMES)) {
+    const i = h.findIndex((x) => names.includes(x));
+    out[key] = i >= 0 ? i : POSITION[key];
+  }
+  return out;
+}
+
+function isHeader(row, next) {
+  const h = row.map(norm);
+  const named = NAMES.date.includes(h[0]) && NAMES.type.includes(h[1]);
+  return named || (row.length >= 8 && !splitDate(row[0]) && !!splitDate(next?.[0]));
 }
 
 const TYPE_MAP = {
-  EXPENSE: 'expense', EXPENSES: 'expense', WYDATEK: 'expense', WYDATKI: 'expense',
-  INCOME: 'income', PRZYCHÓD: 'income', PRZYCHOD: 'income', DOCHÓD: 'income', DOCHOD: 'income',
-  TRANSFER: 'transfer', PRZELEW: 'transfer',
+  EXPENSE: 'expense', EXPENSES: 'expense', WYDATEK: 'expense', WYDATKI: 'expense', AUSGABE: 'expense', GASTO: 'expense', РАСХОД: 'expense',
+  INCOME: 'income', PRZYCHÓD: 'income', PRZYCHOD: 'income', DOCHÓD: 'income', DOCHOD: 'income', EINNAHME: 'income', INGRESO: 'income', ДОХОД: 'income',
+  TRANSFER: 'transfer', PRZELEW: 'transfer', TRANSFERENCIA: 'transfer', ÜBERWEISUNG: 'transfer', ПЕРЕВОД: 'transfer',
 };
+const BALANCE_HEADERS = ['BALANCE', 'SALDO', 'KONTOSTAND', 'БАЛАНС'];
 
 export function parse1Money(text, { dateOrder } = {}) {
   const all = parseCSV(text);
-  const headerIdx = all.findIndex((r) => {
-    const c = findColumns(r);
-    return c.date >= 0 && c.type >= 0 && c.amount >= 0;
-  });
-  if (headerIdx < 0) throw new Error('No 1Money header row found (expected DATE, TYPE, AMOUNT columns).');
+  const headerIdx = all.findIndex((r, i) => isHeader(r, all[i + 1]));
+  if (headerIdx < 0) throw new Error('This does not look like a 1Money export (no header row followed by dated rows).');
   const col = findColumns(all[headerIdx]);
   const body = all.slice(headerIdx + 1);
   const order = dateOrder ?? detectDateOrder(body.map((r) => r[col.date]));
@@ -116,7 +128,7 @@ export function parse1Money(text, { dateOrder } = {}) {
   let transfers = 0;
   let inAccountTable = false;
   for (const r of body) {
-    if (norm(r[0]) === 'NAME') { inAccountTable = true; continue; }
+    if (BALANCE_HEADERS.includes(norm(r[1]))) { inAccountTable = true; continue; }
     if (inAccountTable) { if (r[0]?.trim()) accounts.add(r[0].trim()); continue; }
     const type = TYPE_MAP[norm(r[col.type])];
     const date = parseDate(r[col.date], order);
