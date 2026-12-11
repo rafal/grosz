@@ -18,6 +18,7 @@
 <link rel="modulepreload" href="js/sync.js">
 <link rel="modulepreload" href="js/store.js">
 <link rel="modulepreload" href="js/gestures.js">
+<link rel="modulepreload" href="js/plan.js">
 <script type="module" src="js/app.js"></script>
 </head>
 <body>
@@ -40,6 +41,7 @@
       <input id="entry-amount" inputmode="decimal" enterkeyhint="next" placeholder="0" aria-label="Amount">
       <span class="cur" id="entry-cur"></span>
     </div>
+    <p id="entry-hint" class="entry-hint" hidden></p>
     <input id="entry-note" enterkeyhint="done" placeholder="Note (shop, item…)" aria-label="Note" autocapitalize="sentences">
     <div class="chips" id="entry-chips"></div>
     <select id="entry-cat-select" hidden aria-label="Category"></select>
@@ -60,6 +62,7 @@
       <input id="cat-name" placeholder="Name" required aria-label="Name">
     </div>
     <div class="colors" id="cat-colors"></div>
+    <label id="cat-limit-row" class="limit-row">Monthly limit (only shown, never blocks)<input id="cat-limit" inputmode="decimal" placeholder="none"></label>
     <div class="row">
       <button type="button" id="cat-up" class="ghost">◀ Move</button>
       <button type="button" id="cat-down" class="ghost">Move ▶</button>

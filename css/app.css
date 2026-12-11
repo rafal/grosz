@@ -50,6 +50,7 @@ small { color: var(--muted); }
 
 .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0 10px; }
 .summary.one { grid-template-columns: 1fr; }
+.summary.two { grid-template-columns: 1fr 1fr; }
 .summary div { background: var(--panel); border-radius: var(--r); padding: 8px 10px; }
 .summary small { display: block; font-size: 12px; }
 .summary b { font-size: 16px; white-space: nowrap; }
@@ -153,3 +154,23 @@ dialog.sheet form { padding: 14px 14px calc(14px + env(safe-area-inset-bottom));
 }
 #toast[hidden] { display: none; }
 #toast button { background: none; color: var(--toast-accent); font-weight: 700; padding: 6px 8px; }
+
+.summary .sub { display: block; color: var(--muted); font-size: 11px; margin-top: 1px; }
+.summary b.over { text-decoration: underline wavy var(--neg); text-underline-offset: 3px; }
+.plancard { display: block; width: 100%; text-align: left; background: var(--panel); border-radius: var(--r); padding: 8px 12px 10px; margin: 0 0 10px; color: var(--fg); font-size: 13px; }
+.plancard .pc-row { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.plancard .pc-row span:last-child { color: var(--muted); }
+.plancard .bar { margin-top: 4px; }
+.lim { display: block; width: 70%; height: 4px; border-radius: 2px; background: var(--panel2); overflow: hidden; margin-top: 3px; }
+.lim i { display: block; height: 100%; background: var(--pos); }
+.lim.near i { background: #e0a030; }
+.lim.over i { background: var(--neg); }
+.bars .lim { width: 100%; height: 6px; }
+.entry-hint { margin: -2px 2px 8px; font-size: 13px; color: var(--muted); }
+.entry-hint.good { color: var(--pos); }
+.entry-hint.near { color: #e0a030; }
+.entry-hint.over { color: var(--neg); font-weight: 600; }
+.limit-row { display: block; font-size: 13px; color: var(--muted); margin: 8px 0; }
+.limit-row input { display: block; width: 100%; margin-top: 4px; }
+.badge { font-size: 11px; background: var(--accent); color: #fff; border-radius: 8px; padding: 1px 6px; margin-left: 4px; }
+.badge.soft { background: var(--panel2); color: var(--muted); }

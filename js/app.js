@@ -6,6 +6,7 @@ import { parse1Money, planImport, applyImport } from './import1money.js';
 import { makeGitHubRemote, syncOnce } from './sync.js';
 import { restyleImported } from './categoryStyle.js';
 import { swipeDirection } from './gestures.js';
+import { limitStatus, debtBalance, findPlan, savedSoFar, projectPlan, daysLater, crossedMilestone, matchesDebt } from './plan.js';
 import * as store from './store.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -82,26 +83,158 @@ function renderHome() {
   const exp = txs.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
   const inc = txs.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
   const list = cats(ui.type);
-  return `
-    <header class="top">${periodNav(ui.home, 'home')}${syncDot()}</header>
-    <section class="summary">
+  const plan = findPlan(S);
+  let summary = `
       <div><small>Spent</small><b class="neg">${money(exp)}</b></div>
       <div><small>Income</small><b class="pos">${money(inc)}</b></div>
-      <div><small>Balance</small><b>${money(inc - exp)}</b></div>
+      <div><small>Balance</small><b>${money(inc - exp)}</b></div>`;
+  if (plan) {
+    const toGoals = txs.filter((t) => plan.goalCatIds.has(t.catId)).reduce((s, t) => s + t.amount, 0);
+    const living = exp - toGoals;
+    const limitTotal = plan.limits.reduce((s, c) => s + c.limit, 0);
+    const goalTarget = monthlyToGoals(plan);
+    summary = `
+      <div><small>Spent</small><b class="${limitTotal && living > limitTotal ? 'neg over' : 'neg'}">${money(living)}</b>${limitTotal ? `<small class="sub">of ${money(limitTotal)}</small>` : ''}</div>
+      <div><small>To goals</small><b class="pos">${money(toGoals)}</b>${goalTarget ? `<small class="sub">of ${money(goalTarget)}</small>` : ''}</div>
+      <div><small>Income</small><b class="pos">${money(inc)}</b></div>`;
+  }
+  return `
+    <header class="top">${periodNav(ui.home, 'home')}${syncDot()}</header>
+    <section class="summary">${summary}
     </section>
+    ${plan ? planCard(plan) : ''}
     ${typeSeg(ui.type)}
     <section class="grid">
       ${list.map((c) => {
         const s = byCat.get(c.id);
+        const lim = limitStatus(s?.total ?? 0, c.limit);
         return `<button class="tile" data-act="log" data-id="${c.id}">
           <span class="ic" style="background:${esc(c.color)}">${esc(c.icon)}</span>
           <span class="nm">${esc(c.name)}</span>
-          <span class="am ${s ? '' : 'zero'}">${s ? money(s.total) : '–'}</span>
+          <span class="am ${s ? '' : 'zero'} ${lim?.level === 'over' ? 'neg' : ''}">${s ? money(s.total) : '–'}</span>
+          ${lim ? `<span class="lim ${lim.level}"><i style="width:${Math.min(100, lim.ratio * 100)}%"></i></span>` : ''}
         </button>`;
       }).join('')}
       <button class="tile add" data-act="newcat"><span class="ic">＋</span><span class="nm">Add</span><span class="am"></span></button>
     </section>
     <p class="hint">Tap to log. Long-press a category to edit it.</p>`;
+}
+
+const monthLabel = (key) => (key ? new Date(+key.slice(0, 4), +key.slice(5, 7) - 1, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : '—');
+const pct = (a, b) => (b > 0 ? Math.max(0, Math.min(100, (a / b) * 100)) : 0);
+
+function monthlyToGoals(plan) {
+  return (plan.savings?.goal.monthly ?? 0) + (plan.debtCat?.debts.reduce((s, d) => s + d.payment, 0) ?? 0);
+}
+
+function planNumbers(plan) {
+  const today = todayISO();
+  const debts = (plan.debtCat?.debts ?? []).map((d) => ({ ...d, now: debtBalance(S, plan.debtCat, d, today) }));
+  const saved = plan.savings ? savedSoFar(S, plan.savings) : 0;
+  const target = plan.savings?.goal.target ?? 0;
+  const proj = projectPlan({ saved, target, monthly: plan.savings?.goal.monthly ?? 0, debts, today });
+  const debtNow = debts.reduce((s, d) => s + d.now, 0);
+  const debtStart = debts.reduce((s, d) => s + d.balance, 0);
+  return { debts, saved, target, proj, debtNow, debtStart };
+}
+
+function planCard(plan) {
+  if (!plan.savings && !plan.debtCat) return '';
+  const n = planNumbers(plan);
+  return `<button class="plancard" data-act="plan">
+    ${plan.savings ? `<div class="pc-row"><span>${esc(plan.savings.icon)} ${esc(plan.savings.name)}</span><span>${money(n.saved)} / ${money(n.target)}</span></div>
+    <div class="bar"><i style="width:${pct(n.saved, n.target)}%;background:${esc(plan.savings.color)}"></i></div>` : ''}
+    ${plan.debtCat ? `<div class="pc-row"><span>${esc(plan.debtCat.icon)} ${n.debtNow > 0 ? `${money(n.debtNow)} debt left` : 'Debt-free 🎉'}</span><span>${n.debtNow > 0 ? `free ~${monthLabel(n.proj.debtFree)}` : ''}</span></div>
+    <div class="bar"><i style="width:${pct(n.debtStart - n.debtNow, n.debtStart)}%;background:var(--pos)"></i></div>` : ''}
+  </button>`;
+}
+
+function renderPlan() {
+  const plan = findPlan(S);
+  if (!plan) return `<header class="top"><strong>Plan</strong>${syncDot()}</header><p class="empty">No plan yet.</p>`;
+  const n = planNumbers(plan);
+  const month = { kind: 'month', year: now.getFullYear(), month: now.getMonth() + 1 };
+  const txs = filterTxs(S, { period: month });
+  const byCat = sumBy(txs, (t) => t.catId);
+  const toGoals = txs.filter((t) => plan.goalCatIds.has(t.catId)).reduce((s, t) => s + t.amount, 0);
+  const goalTarget = monthlyToGoals(plan);
+  const living = txs.filter((t) => t.type === 'expense' && !plan.goalCatIds.has(t.catId)).reduce((s, t) => s + t.amount, 0);
+  const limitTotal = plan.limits.reduce((s, c) => s + c.limit, 0);
+  const firstUnpaid = [...n.debts].sort((a, b) => b.rate - a.rate).find((d) => d.now > 0);
+  const g = plan.savings?.goal;
+  const debtRows = [...n.debts].sort((a, b) => b.rate - a.rate).map((d) => `
+      <li>
+        <div class="bl"><span><b>${esc(d.name)}</b> <small>${d.rate}%</small> ${d === firstUnpaid && n.saved >= n.target ? '<span class="badge">overpay this</span>' : d === firstUnpaid ? '<span class="badge soft">next to overpay</span>' : ''}</span>
+        <span>${d.now > 0 ? `≈ ${money(d.now)}` : 'paid off 🎉'}</span></div>
+        <div class="bar"><i style="width:${pct(d.balance - d.now, d.balance)}%;background:var(--pos)"></i></div>
+        <small class="muted">${money(d.payment)}/month · ${d.now > 0 ? `gone ~${monthLabel(n.proj.doneAt[d.id])}` : ''}</small>
+      </li>`).join('');
+  const limitRows = plan.limits.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map((c) => {
+    const spent = byCat.get(c.id)?.total ?? 0;
+    const st = limitStatus(spent, c.limit);
+    return `<li data-act="catedit" data-id="${c.id}">
+        <div class="bl"><span><span class="ic xs" style="background:${esc(c.color)}">${esc(c.icon)}</span> ${esc(c.name)}</span>
+        <span class="${st.level === 'over' ? 'neg' : ''}">${money(spent)} <small>/ ${money(c.limit)}</small></span></div>
+        <div class="lim ${st.level}"><i style="width:${Math.min(100, st.ratio * 100)}%"></i></div>
+      </li>`;
+  }).join('');
+  const field = (id, label, value, extra = '') => `<label>${label}<input id="${id}" inputmode="decimal" value="${esc(value)}" ${extra}></label>`;
+  const amt = (m) => String(m / 100).replace('.', ',');
+  return `
+    <header class="top"><strong>Plan</strong>${syncDot()}</header>
+    <section class="summary two">
+      <div><small>To goals this month</small><b class="pos">${money(toGoals)}</b>${goalTarget ? `<small class="sub">of ${money(goalTarget)}</small>` : ''}</div>
+      <div><small>Spent this month</small><b class="${limitTotal && living > limitTotal ? 'neg over' : 'neg'}">${money(living)}</b>${limitTotal ? `<small class="sub">of ${money(limitTotal)}</small>` : ''}</div>
+    </section>
+    ${plan.savings ? `<section class="card">
+      <h3>${esc(plan.savings.icon)} ${esc(plan.savings.name)}</h3>
+      <div class="bl"><span>${money(n.saved)} of ${money(n.target)}</span><span>${n.saved >= n.target ? 'done 🎉' : `ready ~${monthLabel(n.proj.savingsDone)}`}</span></div>
+      <div class="bar"><i style="width:${pct(n.saved, n.target)}%;background:${esc(plan.savings.color)}"></i></div>
+      <p class="muted">Every amount you log in ${esc(plan.savings.name)} counts here. Money first goes here, then to the debts.</p>
+    </section>` : ''}
+    ${plan.debtCat ? `<section class="card">
+      <h3>${esc(plan.debtCat.icon)} Debts · ${n.debtNow > 0 ? `free ~${monthLabel(n.proj.debtFree)}` : 'none left 🎉'}</h3>
+      <ul class="bars">${debtRows}</ul>
+      <p class="muted">Log every payment, overpayments too, in ${esc(plan.debtCat.name)} with the loan's name in the note (${n.debts.map((d) => `"${esc(d.name)}"`).join(', ')}). Balances are estimates, correct them below from your bank app any time.</p>
+    </section>` : ''}
+    ${limitRows ? `<section class="card"><h3>Limits this month</h3><ul class="bars">${limitRows}</ul><p class="muted">Limits only show where you stand. Long-press a category tile, or tap a row here, to change one.</p></section>` : ''}
+    <section class="card">
+      <h3>Edit plan</h3>
+      ${g ? `<div class="row wrap">
+        ${field('p-target', `${esc(plan.savings.name)} target`, amt(g.target))}
+        ${field('p-start', 'Saved before Grosz', amt(g.start ?? 0))}
+        ${field('p-monthly', 'Extra per month to goals', amt(g.monthly))}
+      </div>` : ''}
+      ${n.debts.map((d) => `<p><b>${esc(d.name)}</b></p><div class="row wrap">
+        ${field(`d-${d.id}-now`, 'Balance today', amt(d.now))}
+        ${field(`d-${d.id}-rate`, 'Rate %', String(d.rate).replace('.', ','))}
+        ${field(`d-${d.id}-payment`, 'Monthly payment', amt(d.payment))}
+        <label>Note keyword<input id="d-${d.id}-match" value="${esc(d.match)}" autocapitalize="none"></label>
+      </div>`).join('')}
+      <button class="primary" data-act="plan-save">Save plan</button>
+    </section>`;
+}
+
+function savePlan() {
+  const plan = findPlan(S);
+  const t = Date.now();
+  const today = todayISO();
+  const val = (id) => $(`#${id}`)?.value;
+  const num = (id, fallback) => { const v = parseAmount(val(id) ?? ''); return Number.isFinite(v) ? v : fallback; };
+  if (plan.savings) {
+    const g = plan.savings.goal;
+    S.cats[plan.savings.id] = { ...plan.savings, goal: { ...g, target: num('p-target', g.target), start: num('p-start', g.start ?? 0), monthly: num('p-monthly', g.monthly) }, updatedAt: t };
+  }
+  if (plan.debtCat) {
+    const debts = plan.debtCat.debts.map((d) => {
+      const nowBal = debtBalance(S, plan.debtCat, d, today);
+      const entered = num(`d-${d.id}-now`, nowBal);
+      const rate = parseFloat(String(val(`d-${d.id}-rate`) ?? d.rate).replace(',', '.'));
+      const moved = entered !== nowBal ? { balance: entered, asOf: todayISO(new Date(Date.now() - 864e5)) } : {};
+      return { ...d, ...moved, rate: Number.isFinite(rate) ? rate : d.rate, payment: num(`d-${d.id}-payment`, d.payment), match: (val(`d-${d.id}-match`) ?? d.match).trim() };
+    });
+    S.cats[plan.debtCat.id] = { ...plan.debtCat, debts, updatedAt: t };
+  }
 }
 
 function renderHistory() {
@@ -280,7 +413,7 @@ function syncDot() {
 
 function render() {
   const v = $('#view');
-  const fns = { home: renderHome, history: renderHistory, stats: renderStats, settings: renderSettings };
+  const fns = { home: renderHome, history: renderHistory, stats: renderStats, settings: renderSettings, plan: renderPlan };
   v.innerHTML = fns[ui.tab]();
   saveNav();
   if (ui.tab === 'settings' && 'caches' in window) {
@@ -305,17 +438,25 @@ function restoreNav(state) {
   return true;
 }
 
-let closingFromBack = false;
+// The close event can arrive late, so closes the app makes itself fix history directly and
+// are counted out here. The event still covers closes the browser makes (Escape, Android's back gesture).
+let ignoreClose = 0;
+function closeSheet(d) {
+  if (!d.open) return;
+  ignoreClose++;
+  d.close();
+  if (history.state?.sheet) history.back();
+}
 function bindBack() {
   for (const d of [$('#entry'), $('#catdlg')]) {
     d.addEventListener('close', () => {
-      if (!closingFromBack && history.state?.sheet) history.back();
-      closingFromBack = false;
+      if (ignoreClose > 0) { ignoreClose--; return; }
+      if (history.state?.sheet) history.back();
     });
   }
   window.addEventListener('popstate', (e) => {
     for (const d of [$('#entry'), $('#catdlg')]) {
-      if (d.open) { closingFromBack = true; d.close(); }
+      if (d.open) { ignoreClose++; d.close(); }
     }
     if (restoreNav(e.state)) render();
   });
@@ -342,6 +483,7 @@ function openEntry({ catId, tx }) {
   sel.hidden = !tx;
   if (tx) sel.innerHTML = cats(tx.type).map((x) => `<option value="${x.id}" ${x.id === tx.catId ? 'selected' : ''}>${esc(x.icon)} ${esc(x.name)}</option>`).join('');
   renderChips();
+  updateHint();
   dlg.showModal();
   pushNav(true);
   const amt = $('#entry-amount');
@@ -353,6 +495,75 @@ function renderChips() {
   const q = normNote($('#entry-note').value).toLowerCase();
   const sugg = noteSuggestions(S, entry.catId, 30).filter((n) => !q || (n.toLowerCase().includes(q) && n.toLowerCase() !== q)).slice(0, 8);
   $('#entry-chips').innerHTML = sugg.map((n) => `<button type="button" class="chip">${esc(n)}</button>`).join('');
+}
+
+function spentInMonth(catId, date, excludeId) {
+  const key = date.slice(0, 7);
+  return live(S.txs).filter((t) => t.catId === catId && t.date.startsWith(key) && t.id !== excludeId).reduce((s, t) => s + t.amount, 0);
+}
+
+function entryHint() {
+  const c = S.cats[entry.catId];
+  const plan = findPlan(S);
+  if (!c || c.type !== 'expense' || !plan) return '';
+  const raw = parseAmount($('#entry-amount').value);
+  const amount = raw > 0 ? raw : 0;
+  const note = $('#entry-note').value;
+  const date = $('#entry-date').value || todayISO();
+  if (c.goal) {
+    const editing = entry.txId && S.txs[entry.txId].catId === c.id ? S.txs[entry.txId].amount : 0;
+    const saved = savedSoFar(S, c) - editing;
+    return { cls: 'good', text: `${c.icon} ${money(saved)} → ${money(saved + amount)} of ${money(c.goal.target)}` };
+  }
+  if (c.debts?.length) {
+    const d = c.debts.find((x) => matchesDebt(x, note));
+    if (!d) return { cls: '', text: `Put ${c.debts.map((x) => `"${x.name}"`).join(' or ')} in the note to count it toward that loan` };
+    const nowBal = debtBalance(S, c, d, todayISO());
+    return { cls: 'good', text: `${d.name} ≈ ${money(nowBal)} → ${money(Math.max(0, nowBal - amount))}` };
+  }
+  const parts = [];
+  let cls = '';
+  if (c.limit > 0) {
+    const left = c.limit - spentInMonth(c.id, date, entry.txId) - amount;
+    cls = left < 0 ? 'over' : left < c.limit * 0.2 ? 'near' : '';
+    parts.push(left >= 0 ? `${money(left)} left of ${money(c.limit)} this month` : `${money(-left)} over the ${money(c.limit)} limit`);
+  }
+  const monthly = plan.savings?.goal.monthly ?? 0;
+  const days = daysLater(amount, monthly);
+  if (amount >= 20000 && days >= 1) parts.push(`≈ ${days} ${days === 1 ? 'day' : 'days'} later debt-free`);
+  return parts.length ? { cls, text: parts.join(' · ') } : '';
+}
+
+function updateHint() {
+  const el = $('#entry-hint');
+  const h = entryHint();
+  el.hidden = !h;
+  if (h) { el.textContent = h.text; el.className = `entry-hint ${h.cls}`; }
+}
+
+function afterSaveNote(c, tx, before) {
+  const plan = findPlan(S);
+  if (!plan || c.type !== 'expense') return '';
+  if (c.goal) {
+    const m = crossedMilestone(before.saved, savedSoFar(S, c), 500000);
+    return m ? ` · 🎉 ${c.name} passed ${money(m)}` : '';
+  }
+  if (c.debts?.length) {
+    const paidOf = (st) => c.debts.reduce((s, d) => s + d.balance - debtBalance(st, c, d, todayISO()), 0);
+    const m = crossedMilestone(before.debtPaid, paidOf(S), 1000000);
+    return m ? ` · 🎉 ${money(m)} of debt paid off` : '';
+  }
+  if (c.limit > 0) {
+    const left = c.limit - spentInMonth(c.id, tx.date);
+    return left >= 0 ? ` · ${money(left)} left` : ` · ${money(-left)} over limit`;
+  }
+  return '';
+}
+
+function planSnapshot(c) {
+  if (c.goal) return { saved: savedSoFar(S, c) };
+  if (c.debts?.length) return { debtPaid: c.debts.reduce((s, d) => s + d.balance - debtBalance(S, c, d, todayISO()), 0) };
+  return {};
 }
 
 async function saveEntry() {
@@ -368,14 +579,15 @@ async function saveEntry() {
   if (entry.mode === 'new') {
     const c = S.cats[entry.catId];
     const id = uid();
+    const before = planSnapshot(c);
     S.txs[id] = { id, type: c.type, catId: c.id, amount, currency: settings.currencyCode, note, date, createdAt: t, updatedAt: t };
-    $('#entry').close();
-    toast(`${c.icon} ${money(amount)}${note ? ' · ' + note : ''}`, () => removeTx(id));
+    closeSheet($('#entry'));
+    toast(`${c.icon} ${money(amount)}${note ? ' · ' + note : ''}${afterSaveNote(c, S.txs[id], before)}`, () => removeTx(id));
   } else {
     const old = S.txs[entry.txId];
     const catId = $('#entry-cat-select').value || old.catId;
     S.txs[old.id] = { ...old, amount, note, date, catId, updatedAt: t };
-    $('#entry').close();
+    closeSheet($('#entry'));
     toast('Updated', () => { S.txs[old.id] = { ...old, updatedAt: Date.now() }; commit(); render(); });
   }
   await commit();
@@ -400,20 +612,23 @@ function bindEntry() {
   note.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); saveEntry(); }
   });
-  note.addEventListener('input', renderChips);
+  note.addEventListener('input', () => { renderChips(); updateHint(); });
+  amt.addEventListener('input', updateHint);
+  $('#entry-date').addEventListener('change', updateHint);
   $('#entry-chips').addEventListener('click', (e) => {
     const b = e.target.closest('.chip');
     if (!b) return;
     note.value = b.textContent;
+    updateHint();
     if (parseAmount(amt.value) > 0) saveEntry();
     else { renderChips(); amt.focus(); }
   });
   $('#entry-form').addEventListener('submit', (e) => { e.preventDefault(); saveEntry(); });
-  $('#entry-cancel').addEventListener('click', () => $('#entry').close());
+  $('#entry-cancel').addEventListener('click', () => closeSheet($('#entry')));
   $('#entry-delete').addEventListener('click', () => {
     const id = entry.txId;
     const old = S.txs[id];
-    $('#entry').close();
+    closeSheet($('#entry'));
     removeTx(id);
     toast('Deleted', () => { S.txs[id] = { ...old, deleted: false, updatedAt: Date.now() }; commit(); render(); });
   });
@@ -428,9 +643,9 @@ function bindEntry() {
     date.focus();
     try { date.showPicker(); } catch { /* the field stays focused, a tap opens it */ }
   });
-  $('#entry-cat-select').addEventListener('change', (e) => { entry.catId = e.target.value; renderChips(); });
+  $('#entry-cat-select').addEventListener('change', (e) => { entry.catId = e.target.value; renderChips(); updateHint(); });
   for (const id of ['#entry', '#catdlg']) {
-    $(id).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+    $(id).addEventListener('click', (e) => { if (e.target === e.currentTarget) closeSheet(e.currentTarget); });
   }
 }
 
@@ -446,6 +661,8 @@ function openCat(id) {
   $('#cat-name').value = c?.name ?? '';
   $('#cat-icon').value = c?.icon ?? '';
   $('#cat-delete').hidden = !c;
+  $('#cat-limit-row').hidden = catEdit.type !== 'expense' || !!c?.goal || !!c?.debts?.length;
+  $('#cat-limit').value = c?.limit ? String(c.limit / 100).replace('.', ',') : '';
   $('#cat-up').hidden = $('#cat-down').hidden = !c;
   renderColors();
   $('#catdlg').showModal();
@@ -466,25 +683,27 @@ function bindCat() {
     if (!name) return;
     const icon = $('#cat-icon').value.trim() || name[0].toUpperCase();
     const t = Date.now();
+    const limitIn = parseAmount($('#cat-limit').value);
+    const limit = $('#cat-limit-row').hidden ? undefined : limitIn > 0 ? limitIn : 0;
     if (catEdit.id) {
       const old = S.cats[catEdit.id];
-      S.cats[old.id] = { ...old, name, icon, color: catEdit.color, updatedAt: t };
+      S.cats[old.id] = { ...old, name, icon, color: catEdit.color, ...(limit === undefined ? {} : { limit }), updatedAt: t };
     } else {
       const id = uid();
       const order = Math.max(0, ...cats().map((c) => c.order ?? 0)) + 1;
-      S.cats[id] = { id, type: catEdit.type, name, icon, color: catEdit.color, order, updatedAt: t };
+      S.cats[id] = { id, type: catEdit.type, name, icon, color: catEdit.color, order, ...(limit ? { limit } : {}), updatedAt: t };
     }
-    $('#catdlg').close();
+    closeSheet($('#catdlg'));
     await commit();
     render();
   });
-  $('#cat-cancel').addEventListener('click', () => $('#catdlg').close());
+  $('#cat-cancel').addEventListener('click', () => closeSheet($('#catdlg')));
   $('#cat-delete').addEventListener('click', async () => {
     const c = S.cats[catEdit.id];
     const used = live(S.txs).filter((t) => t.catId === c.id).length;
     if (used && !confirm(`"${c.name}" has ${used} transactions. They stay in history but the tile is removed. Delete?`)) return;
     S.cats[c.id] = { ...c, deleted: true, updatedAt: Date.now() };
-    $('#catdlg').close();
+    closeSheet($('#catdlg'));
     await commit();
     render();
   });
@@ -591,6 +810,9 @@ function bindView() {
     switch (act) {
       case 'log': if (!longPressed) openEntry({ catId: el.dataset.id }); break;
       case 'newcat': openCat(null); break;
+      case 'plan': switchTab('plan', { drill: true }); break;
+      case 'catedit': openCat(el.dataset.id); break;
+      case 'plan-save': savePlan(); await commit(); render(); toast('Plan saved'); break;
       case 'type': ui.type = el.dataset.type; render(); break;
       case 'prev': shiftPeriod(p, -1); render(); break;
       case 'next': shiftPeriod(p, 1); render(); break;
