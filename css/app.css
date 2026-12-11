@@ -156,6 +156,7 @@ dialog.sheet form { padding: 14px 14px calc(14px + env(safe-area-inset-bottom));
 #toast button { background: none; color: var(--toast-accent); font-weight: 700; padding: 6px 8px; }
 
 .summary .sub { display: block; color: var(--muted); font-size: 11px; margin-top: 1px; }
+.summary .sub.over { color: var(--neg); }
 .summary b.over { text-decoration: underline wavy var(--neg); text-underline-offset: 3px; }
 .plancard { display: block; width: 100%; text-align: left; background: var(--panel); border-radius: var(--r); padding: 8px 12px 10px; margin: 0 0 10px; color: var(--fg); font-size: 13px; }
 .plancard .pc-row { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { limitStatus, debtBalance, debtSplit, findPlan, savedSoFar, projectPlan, daysLater, crossedMilestone } from '../js/plan.js';
+import { limitStatus, debtBalance, debtSplit, findPlan, limitsUsage, savedSoFar, projectPlan, daysLater, crossedMilestone } from '../js/plan.js';
 
 const zl = (n) => n * 100;
 const tx = (id, catId, date, amount, note = '') => [id, { id, type: 'expense', catId, date, amount: zl(amount), note, updatedAt: 1 }];
@@ -89,4 +89,15 @@ test('days later and milestones', () => {
   assert.equal(crossedMilestone(zl(4900), zl(5100), zl(5000)), zl(5000));
   assert.equal(crossedMilestone(zl(5100), zl(5200), zl(5000)), null);
   assert.equal(crossedMilestone(zl(5100), zl(4000), zl(5000)), null);
+});
+
+test('limits usage counts only categories that have a limit', () => {
+  const plan = { limits: [{ id: 'a', limit: zl(100) }, { id: 'b', limit: zl(50) }] };
+  const txs = [
+    { type: 'expense', catId: 'a', amount: zl(80) },
+    { type: 'expense', catId: 'b', amount: zl(90) },
+    { type: 'expense', catId: 'c', amount: zl(1000) },
+    { type: 'income', catId: 'a', amount: zl(5) },
+  ];
+  assert.deepEqual(limitsUsage(txs, plan), { spent: zl(170), total: zl(150) });
 });

@@ -6,7 +6,7 @@ import { parse1Money, planImport, applyImport } from './import1money.js';
 import { makeGitHubRemote, syncOnce } from './sync.js';
 import { restyleImported } from './categoryStyle.js';
 import { dragAxis, releaseDirection, startsAtEdge } from './gestures.js';
-import { limitStatus, debtBalance, debtSplit, findPlan, savedSoFar, projectPlan, daysLater, crossedMilestone, matchesDebt } from './plan.js';
+import { limitStatus, debtBalance, debtSplit, findPlan, limitsUsage, savedSoFar, projectPlan, daysLater, crossedMilestone, matchesDebt } from './plan.js';
 import * as store from './store.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -92,10 +92,9 @@ function renderHome() {
   if (plan) {
     const toGoals = txs.filter((t) => plan.goalCatIds.has(t.catId)).reduce((s, t) => s + t.amount, 0);
     const living = exp - toGoals;
-    const limitTotal = plan.limits.reduce((s, c) => s + c.limit, 0);
     const goalTarget = monthlyToGoals(plan);
     summary = `
-      <div><small>Spent</small><b class="${limitTotal && living > limitTotal ? 'neg over' : 'neg'}">${money(living)}</b>${limitTotal ? `<small class="sub">of ${money(limitTotal)}</small>` : ''}</div>
+      <div><small>Spent</small><b class="neg">${money(living)}</b>${limitsLine(limitsUsage(txs, plan))}</div>
       <div><small>To goals</small><b class="pos">${money(toGoals)}</b>${goalTarget ? `<small class="sub">of ${money(goalTarget)}</small>` : ''}</div>
       <div><small>Income</small><b class="pos">${money(inc)}</b></div>`;
   }
@@ -139,6 +138,8 @@ function planNumbers(plan) {
   return { debts, saved, target, proj, debtNow, debtStart };
 }
 
+const limitsLine = (u) => u.total ? `<small class="sub ${u.spent > u.total ? 'over' : ''}">limits ${money(u.spent)} / ${money(u.total)}</small>` : '';
+
 function planCard(plan) {
   if (!plan.savings && !plan.debtCat) return '';
   const n = planNumbers(plan);
@@ -160,7 +161,6 @@ function renderPlan() {
   const toGoals = txs.filter((t) => plan.goalCatIds.has(t.catId)).reduce((s, t) => s + t.amount, 0);
   const goalTarget = monthlyToGoals(plan);
   const living = txs.filter((t) => t.type === 'expense' && !plan.goalCatIds.has(t.catId)).reduce((s, t) => s + t.amount, 0);
-  const limitTotal = plan.limits.reduce((s, c) => s + c.limit, 0);
   const firstUnpaid = [...n.debts].sort((a, b) => b.rate - a.rate).find((d) => d.now > 0);
   const g = plan.savings?.goal;
   const debtRows = [...n.debts].sort((a, b) => b.rate - a.rate).map((d) => `
@@ -185,7 +185,7 @@ function renderPlan() {
     <header class="top"><strong>Plan</strong>${syncDot()}</header>
     <section class="summary two">
       <div><small>To goals this month</small><b class="pos">${money(toGoals)}</b>${goalTarget ? `<small class="sub">of ${money(goalTarget)}</small>` : ''}</div>
-      <div><small>Spent this month</small><b class="${limitTotal && living > limitTotal ? 'neg over' : 'neg'}">${money(living)}</b>${limitTotal ? `<small class="sub">of ${money(limitTotal)}</small>` : ''}</div>
+      <div><small>Spent this month</small><b class="neg">${money(living)}</b>${limitsLine(limitsUsage(txs, plan))}</div>
     </section>
     ${plan.savings ? `<section class="card">
       <h3>${esc(plan.savings.icon)} ${esc(plan.savings.name)}</h3>

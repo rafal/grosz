@@ -1,4 +1,4 @@
-const CACHE = 'grosz-v17';
+const CACHE = 'grosz-v18';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/model.js', 'js/import1money.js', 'js/sync.js',
   'js/store.js', 'js/categoryStyle.js', 'js/gestures.js', 'js/plan.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 

@@ -105,3 +105,11 @@ export function crossedMilestone(before, after, step) {
   const m = Math.floor(after / step) * step;
   return m > before && m > 0 ? m : null;
 }
+
+export function limitsUsage(txs, plan) {
+  const ids = new Set(plan.limits.map((c) => c.id));
+  return {
+    spent: txs.filter((t) => t.type === 'expense' && ids.has(t.catId)).reduce((s, t) => s + t.amount, 0),
+    total: plan.limits.reduce((s, c) => s + c.limit, 0),
+  };
+}
