@@ -56,4 +56,4 @@ npm start   # serves on http://localhost:8080
 npm test    # import dedup and sync merge tests
 ```
 
-After changing any app file, bump `CACHE` in `sw.js` so installed copies update. They pick up a new version on the second launch after a deploy.
+After changing any app file, bump `CACHE` in `sw.js`. Installed copies reload onto the new version on their next launch, and Settings shows the version they run.

@@ -1,9 +1,13 @@
-const CACHE = 'grosz-v4';
+const CACHE = 'grosz-v5';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/model.js', 'js/import1money.js', 'js/sync.js',
   'js/store.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the HTTP cache. GitHub Pages sends max-age=600, so without it a new
+  // version could be installed with the previous version's files.
+  e.waitUntil(caches.open(CACHE)
+    .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -12,8 +16,8 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 
-// Cache first so the app opens instantly offline, then refresh the cache in the background.
-// A new deploy therefore shows on the second launch after it.
+// Cache first so the app opens instantly offline. A new deploy installs a new worker, and the page
+// reloads onto it when that worker takes over (see app.js).
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;

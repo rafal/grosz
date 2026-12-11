@@ -260,7 +260,7 @@ function renderSettings() {
         <label>Currency code<input id="s-code" value="${esc(settings.currencyCode)}" autocapitalize="characters"></label>
       </div>
     </section>
-    <p class="muted center">Grosz · <a href="https://github.com/rafal/grosz" target="_blank" rel="noopener">source</a></p>`;
+    <p class="muted center">Grosz <span id="app-version"></span> · <a href="https://github.com/rafal/grosz" target="_blank" rel="noopener">source</a></p>`;
 }
 
 function syncText() {
@@ -280,6 +280,9 @@ function render() {
   const v = $('#view');
   const fns = { home: renderHome, history: renderHistory, stats: renderStats, settings: renderSettings };
   v.innerHTML = fns[ui.tab]();
+  if (ui.tab === 'settings' && 'caches' in window) {
+    caches.keys().then((keys) => { const el = $('#app-version'); if (el) el.textContent = keys.join(', ').replace('grosz-', ''); });
+  }
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
 }
 
@@ -647,7 +650,14 @@ async function boot() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') scheduleSync(100);
   });
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    const hadWorker = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      const busy = $('#entry').open || $('#catdlg').open;
+      if (hadWorker && !busy) location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').then((r) => r.update()).catch(() => {});
+  }
 }
 
 boot();
