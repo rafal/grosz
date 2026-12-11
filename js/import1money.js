@@ -1,0 +1,194 @@
+import { uid, live, normNote, PALETTE } from './model.js';
+
+export function parseCSV(text) {
+  text = text.replace(/^﻿/, '');
+  const firstLine = text.slice(0, text.indexOf('\n') >>> 0);
+  const delim = (firstLine.match(/;/g) || []).length > (firstLine.match(/,/g) || []).length ? ';' : ',';
+  const rows = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; } else quoted = false;
+      } else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === delim) { row.push(field); field = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); rows.push(row); row = []; field = '';
+    } else field += c;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+
+export function parseNumber(s) {
+  let v = String(s ?? '').replace(/[\s ']/g, '').replace(/[^\d.,-]/g, '');
+  if (!v) return NaN;
+  const lastComma = v.lastIndexOf(',');
+  const lastDot = v.lastIndexOf('.');
+  if (lastComma > -1 && lastDot > -1) {
+    const dec = lastComma > lastDot ? ',' : '.';
+    v = v.split(dec === ',' ? '.' : ',').join('').replace(',', '.');
+  } else if (lastComma > -1) {
+    v = /,\d{1,2}$/.test(v) && v.split(',').length === 2 ? v.replace(',', '.') : v.replace(/,/g, '');
+  } else if (lastDot > -1 && v.split('.').length > 2) {
+    v = v.replace(/\./g, '');
+  }
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? Math.round(Math.abs(n) * 100) : NaN;
+}
+
+const DATE_RE = /^(\d{1,4})[./-](\d{1,2})[./-](\d{1,4})/;
+
+function splitDate(s) {
+  const m = String(s ?? '').trim().match(DATE_RE);
+  return m ? [m[1], m[2], m[3]] : null;
+}
+
+// Slash dates are ambiguous (11/12/2026). The whole file decides: any first part above 12
+// means day-first, any second part above 12 means month-first, otherwise day-first (PL locale).
+export function detectDateOrder(values) {
+  let dayFirst = false;
+  let monthFirst = false;
+  for (const v of values) {
+    const p = splitDate(v);
+    if (!p || p[0].length === 4) continue;
+    if (+p[0] > 12) dayFirst = true;
+    if (+p[1] > 12) monthFirst = true;
+  }
+  return monthFirst && !dayFirst ? 'MDY' : 'DMY';
+}
+
+export function parseDate(s, order = 'DMY') {
+  const p = splitDate(s);
+  if (!p) return null;
+  let y; let m; let d;
+  if (p[0].length === 4) [y, m, d] = p;
+  else if (order === 'MDY') [m, d, y] = p;
+  else [d, m, y] = p;
+  y = +y; m = +m; d = +d;
+  if (y < 100) y += 2000;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+const norm = (s) => String(s ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
+
+function findColumns(header) {
+  const h = header.map(norm);
+  const find = (...names) => h.findIndex((x) => names.includes(x));
+  const findStart = (prefix) => h.findIndex((x) => x.startsWith(prefix));
+  return {
+    date: find('DATE', 'DATA'),
+    type: find('TYPE', 'TYP'),
+    from: find('FROM ACCOUNT', 'FROM'),
+    to: findStart('TO ACCOUNT') >= 0 ? findStart('TO ACCOUNT') : find('TO CATEGORY', 'TO', 'CATEGORY'),
+    amount: find('AMOUNT', 'KWOTA'),
+    currency: find('CURRENCY', 'WALUTA'),
+    notes: find('NOTES', 'NOTE', 'NOTATKI', 'COMMENT'),
+  };
+}
+
+const TYPE_MAP = {
+  EXPENSE: 'expense', EXPENSES: 'expense', WYDATEK: 'expense', WYDATKI: 'expense',
+  INCOME: 'income', PRZYCHÓD: 'income', PRZYCHOD: 'income', DOCHÓD: 'income', DOCHOD: 'income',
+  TRANSFER: 'transfer', PRZELEW: 'transfer',
+};
+
+export function parse1Money(text, { dateOrder } = {}) {
+  const all = parseCSV(text);
+  const headerIdx = all.findIndex((r) => {
+    const c = findColumns(r);
+    return c.date >= 0 && c.type >= 0 && c.amount >= 0;
+  });
+  if (headerIdx < 0) throw new Error('No 1Money header row found (expected DATE, TYPE, AMOUNT columns).');
+  const col = findColumns(all[headerIdx]);
+  const body = all.slice(headerIdx + 1);
+  const order = dateOrder ?? detectDateOrder(body.map((r) => r[col.date]));
+
+  const raw = [];
+  let skipped = 0;
+  let transfers = 0;
+  for (const r of body) {
+    const type = TYPE_MAP[norm(r[col.type])];
+    const date = parseDate(r[col.date], order);
+    const amount = parseNumber(r[col.amount]);
+    if (type === 'transfer') { transfers++; continue; }
+    if (!type || !date || !Number.isFinite(amount)) {
+      if (r.some((c) => c.trim())) skipped++;
+      continue;
+    }
+    raw.push({ type, date, amount, from: (r[col.from] ?? '').trim(), to: (r[col.to] ?? '').trim(),
+      currency: (r[col.currency] ?? '').trim() || 'PLN', note: normNote(r[col.notes]) });
+  }
+
+  // Expense rows go account -> category, income rows go category -> account.
+  // Accounts are learned from expense rows so an income row can tell which side is its category.
+  const accounts = new Set(raw.filter((x) => x.type === 'expense').map((x) => x.from));
+  const rows = raw.map(({ from, to, ...x }) => {
+    let category = x.type === 'expense' ? to : from;
+    if (x.type === 'income' && accounts.has(from) && !accounts.has(to)) category = to;
+    return { ...x, category: category || 'Other' };
+  });
+  return { rows, skipped, transfers, dateOrder: order };
+}
+
+export const importKey = (r) =>
+  [r.date, r.type, r.category.toLowerCase(), r.amount, r.currency.toUpperCase(), r.note.toLowerCase()].join('|');
+
+// Duplicates are counted, not just detected: if the export holds the same key 3 times and
+// 2 are already imported (deleted ones included, so deletions stick), exactly 1 is added.
+export function planImport(state, rows) {
+  const have = new Map();
+  for (const t of Object.values(state.txs)) {
+    if (t.importKey) have.set(t.importKey, (have.get(t.importKey) ?? 0) + 1);
+  }
+  const seen = new Map();
+  const toAdd = [];
+  let duplicates = 0;
+  for (const r of rows) {
+    const key = importKey(r);
+    const n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    if (n <= (have.get(key) ?? 0)) duplicates++;
+    else toAdd.push({ ...r, key });
+  }
+  const newCats = [...new Set(toAdd
+    .filter((r) => !findCat(state, r.type, r.category))
+    .map((r) => `${r.type}:${r.category}`))]
+    .map((s) => ({ type: s.slice(0, s.indexOf(':')), name: s.slice(s.indexOf(':') + 1) }));
+  return { toAdd, duplicates, newCats };
+}
+
+function findCat(state, type, name) {
+  const n = name.toLowerCase();
+  return live(state.cats).find((c) => c.type === type
+    && (c.name.toLowerCase() === n || (c.aliases ?? []).some((a) => a.toLowerCase() === n)));
+}
+
+export function applyImport(state, plan, now = Date.now()) {
+  let order = live(state.cats).reduce((m, c) => Math.max(m, c.order ?? 0), 0);
+  for (const { type, name } of plan.newCats) {
+    if (findCat(state, type, name)) continue;
+    const id = uid();
+    order++;
+    state.cats[id] = { id, type, name, icon: name.slice(0, 1).toUpperCase(), color: PALETTE[order % PALETTE.length],
+      order, aliases: [name], updatedAt: now };
+  }
+  const catIds = new Set();
+  for (const r of plan.toAdd) {
+    const cat = findCat(state, r.type, r.category);
+    if (!cat.aliases?.some((a) => a.toLowerCase() === r.category.toLowerCase())) {
+      state.cats[cat.id] = { ...cat, aliases: [...(cat.aliases ?? []), r.category], updatedAt: now };
+    }
+    catIds.add(cat.id);
+    const id = uid();
+    state.txs[id] = { id, type: r.type, catId: cat.id, amount: r.amount, currency: r.currency, note: r.note,
+      date: r.date, createdAt: now, updatedAt: now, importKey: r.key };
+  }
+  return { added: plan.toAdd.length, categories: catIds.size };
+}

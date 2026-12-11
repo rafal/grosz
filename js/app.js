@@ -1,0 +1,653 @@
+import {
+  emptyState, seedCategories, merge, live, uid, parseAmount, formatMinor, todayISO, normNote,
+  filterTxs, sumBy, noteSuggestions, txsToCSV, PALETTE,
+} from './model.js';
+import { parse1Money, planImport, applyImport } from './import1money.js';
+import { makeGitHubRemote, syncOnce } from './sync.js';
+import * as store from './store.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const SETTINGS_KEY = 'grosz.settings';
+const settings = Object.assign(
+  { currency: 'zł', currencyCode: 'PLN', sync: { owner: 'rafal', repo: 'grosz-data', path: 'grosz.json', token: '' }, lastSync: 0 },
+  JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'),
+);
+const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+
+let S = emptyState();
+const now = new Date();
+const ui = {
+  tab: 'home',
+  type: 'expense',
+  home: { year: now.getFullYear(), month: now.getMonth() + 1 },
+  hist: { kind: 'month', year: now.getFullYear(), month: now.getMonth() + 1, type: '', catId: '', query: '', byNote: false },
+  stats: { kind: 'month', year: now.getFullYear(), month: now.getMonth() + 1 },
+  importPreview: null,
+  sync: { state: 'idle', msg: '' },
+};
+
+const money = (m) => formatMinor(m, settings.currency);
+const cats = (type) => live(S.cats).filter((c) => !type || c.type === type).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+async function commit() {
+  await store.set('state', S);
+  scheduleSync();
+}
+
+// ---------- periods ----------
+function periodOf(p) {
+  return p.kind === 'all' ? { kind: 'all' } : p.kind === 'year' ? { kind: 'year', year: p.year } : { kind: 'month', year: p.year, month: p.month };
+}
+function periodLabel(p) {
+  if (p.kind === 'all') return 'All time';
+  if (p.kind === 'year') return String(p.year);
+  const label = new Date(p.year, p.month - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+function shiftPeriod(p, dir) {
+  if (p.kind === 'year') p.year += dir;
+  else if (p.kind === 'month') {
+    p.month += dir;
+    if (p.month < 1) { p.month = 12; p.year--; }
+    if (p.month > 12) { p.month = 1; p.year++; }
+  }
+}
+function periodNav(p, key) {
+  const arrows = p.kind !== 'all';
+  return `<div class="pnav">
+    ${arrows ? `<button data-act="prev" data-key="${key}" aria-label="Previous">‹</button>` : '<span></span>'}
+    <strong>${esc(periodLabel(p))}</strong>
+    ${arrows ? `<button data-act="next" data-key="${key}" aria-label="Next">›</button>` : '<span></span>'}
+  </div>`;
+}
+function kindSeg(p, key, kinds = ['month', 'year', 'all']) {
+  return `<div class="seg small">${kinds.map((k) => `<button data-act="kind" data-key="${key}" data-kind="${k}" class="${p.kind === k ? 'on' : ''}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>`;
+}
+function typeSeg(current, act = 'type') {
+  return `<div class="seg">
+    <button data-act="${act}" data-type="expense" class="${current === 'expense' ? 'on' : ''}">Expenses</button>
+    <button data-act="${act}" data-type="income" class="${current === 'income' ? 'on' : ''}">Income</button>
+  </div>`;
+}
+
+// ---------- views ----------
+function renderHome() {
+  const period = periodOf({ kind: 'month', ...ui.home });
+  const txs = filterTxs(S, { period });
+  const byCat = sumBy(txs, (t) => t.catId);
+  const exp = txs.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+  const inc = txs.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
+  const list = cats(ui.type);
+  return `
+    <header class="top">${periodNav({ kind: 'month', ...ui.home }, 'home')}${syncDot()}</header>
+    <section class="summary">
+      <div><small>Spent</small><b class="neg">${money(exp)}</b></div>
+      <div><small>Income</small><b class="pos">${money(inc)}</b></div>
+      <div><small>Balance</small><b>${money(inc - exp)}</b></div>
+    </section>
+    ${typeSeg(ui.type)}
+    <section class="grid">
+      ${list.map((c) => {
+        const s = byCat.get(c.id);
+        return `<button class="tile" data-act="log" data-id="${c.id}">
+          <span class="ic" style="background:${esc(c.color)}">${esc(c.icon)}</span>
+          <span class="nm">${esc(c.name)}</span>
+          <span class="am ${s ? '' : 'zero'}">${s ? money(s.total) : '–'}</span>
+        </button>`;
+      }).join('')}
+      <button class="tile add" data-act="newcat"><span class="ic">＋</span><span class="nm">Add</span><span class="am"></span></button>
+    </section>
+    <p class="hint">Tap to log. Long-press a category to edit it.</p>`;
+}
+
+function renderHistory() {
+  const h = ui.hist;
+  const catOpts = cats(h.type).map((c) => `<option value="${c.id}" ${c.id === h.catId ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}${h.type ? '' : c.type === 'income' ? ' (income)' : ''}</option>`).join('');
+  return `
+    <header class="top">${periodNav(h, 'hist')}${syncDot()}</header>
+    <div class="filters">
+      ${kindSeg(h, 'hist')}
+      <input type="search" id="q" placeholder="Search note (e.g. biedronka)" value="${esc(h.query)}" enterkeyhint="search">
+      <div class="row">
+        <select id="ftype"><option value="">All types</option><option value="expense" ${h.type === 'expense' ? 'selected' : ''}>Expenses</option><option value="income" ${h.type === 'income' ? 'selected' : ''}>Income</option></select>
+        <select id="fcat"><option value="">All categories</option>${catOpts}</select>
+      </div>
+    </div>
+    <div id="hist-results">${historyResults()}</div>`;
+}
+
+function historyResults() {
+  const h = ui.hist;
+  const txs = filterTxs(S, { period: periodOf(h), type: h.type, catId: h.catId, query: h.query });
+  const exp = txs.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+  const inc = txs.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
+  let body;
+  if (!txs.length) body = '<p class="empty">Nothing here.</p>';
+  else if (h.byNote) {
+    const groups = [...sumBy(txs, (t) => t.note.toLowerCase()).entries()].sort((a, b) => b[1].total - a[1].total);
+    const max = groups[0][1].total || 1;
+    const label = new Map(txs.map((t) => [t.note.toLowerCase(), t.note]));
+    body = `<ul class="bars">${groups.map(([k, g]) => `
+      <li data-act="note" data-note="${esc(label.get(k))}">
+        <div class="bl"><span>${esc(label.get(k) || '(no note)')}</span><span>${money(g.total)} <small>×${g.count}</small></span></div>
+        <div class="bar"><i style="width:${(g.total / max) * 100}%"></i></div>
+      </li>`).join('')}</ul>`;
+  } else {
+    const days = new Map();
+    for (const t of txs.slice(0, 1500)) {
+      if (!days.has(t.date)) days.set(t.date, []);
+      days.get(t.date).push(t);
+    }
+    body = [...days.entries()].map(([d, list]) => {
+      const net = list.reduce((s, t) => s + (t.type === 'income' ? t.amount : -t.amount), 0);
+      return `<div class="day"><div class="dh"><span>${esc(dayLabel(d))}</span><span>${money(net)}</span></div>
+        ${list.map(txRow).join('')}</div>`;
+    }).join('') + (txs.length > 1500 ? '<p class="empty">Showing newest 1500, narrow the filter to see more.</p>' : '');
+  }
+  return `
+    <section class="summary">
+      <div><small>Spent</small><b class="neg">${money(exp)}</b></div>
+      <div><small>Income</small><b class="pos">${money(inc)}</b></div>
+      <div><small>Count</small><b>${txs.length}</b></div>
+    </section>
+    <div class="seg small">
+      <button data-act="bynote" data-v="0" class="${h.byNote ? '' : 'on'}">List</button>
+      <button data-act="bynote" data-v="1" class="${h.byNote ? 'on' : ''}">By note</button>
+    </div>
+    ${body}`;
+}
+
+function dayLabel(d) {
+  const today = todayISO();
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  if (d === today) return 'Today';
+  if (d === todayISO(y)) return 'Yesterday';
+  const [yy, mm, dd] = d.split('-').map(Number);
+  return new Date(yy, mm - 1, dd).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: yy === new Date().getFullYear() ? undefined : 'numeric' });
+}
+
+function txRow(t) {
+  const c = S.cats[t.catId];
+  return `<button class="tx" data-act="edit" data-id="${t.id}">
+    <span class="ic sm" style="background:${esc(c?.color ?? '#555')}">${esc(c?.icon ?? '?')}</span>
+    <span class="tx-main"><span>${esc(c?.name ?? 'Unknown')}</span><small>${esc(t.note)}</small></span>
+    <span class="${t.type === 'income' ? 'pos' : 'neg'}">${t.type === 'income' ? '+' : '−'}${money(t.amount)}</span>
+  </button>`;
+}
+
+function renderStats() {
+  const st = ui.stats;
+  const period = periodOf(st);
+  const txs = filterTxs(S, { period, type: ui.type });
+  const total = txs.reduce((s, t) => s + t.amount, 0);
+  const rows = [...sumBy(txs, (t) => t.catId).entries()].sort((a, b) => b[1].total - a[1].total);
+  let chart = '';
+  if (st.kind === 'year' || st.kind === 'all') {
+    const keyFn = st.kind === 'year' ? (t) => t.date.slice(5, 7) : (t) => t.date.slice(0, 4);
+    const buckets = sumBy(txs, keyFn);
+    const keys = st.kind === 'year'
+      ? Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'))
+      : [...buckets.keys()].sort();
+    const max = Math.max(1, ...[...buckets.values()].map((b) => b.total));
+    chart = `<div class="cols">${keys.map((k) => {
+      const v = buckets.get(k)?.total ?? 0;
+      const lbl = st.kind === 'year' ? new Date(2000, +k - 1, 1).toLocaleDateString(undefined, { month: 'narrow' }) : k.slice(2);
+      return `<div class="col" data-act="drill" data-k="${k}" title="${money(v)}"><i style="height:${(v / max) * 100}%"></i><small>${lbl}</small></div>`;
+    }).join('')}</div>`;
+  }
+  return `
+    <header class="top">${periodNav(st, 'stats')}${syncDot()}</header>
+    ${kindSeg(st, 'stats')}
+    ${typeSeg(ui.type)}
+    <section class="summary one"><div><small>Total ${ui.type === 'income' ? 'income' : 'spent'}</small><b class="${ui.type === 'income' ? 'pos' : 'neg'}">${money(total)}</b></div></section>
+    ${chart}
+    <ul class="bars">${rows.map(([id, g]) => {
+      const c = S.cats[id];
+      return `<li data-act="catdrill" data-id="${id}">
+        <div class="bl"><span><span class="ic xs" style="background:${esc(c?.color)}">${esc(c?.icon)}</span> ${esc(c?.name)}</span>
+        <span>${money(g.total)} <small>${total ? Math.round((g.total / total) * 100) : 0}%</small></span></div>
+        <div class="bar"><i style="width:${total ? (g.total / rows[0][1].total) * 100 : 0}%;background:${esc(c?.color)}"></i></div>
+      </li>`;
+    }).join('') || '<p class="empty">Nothing here.</p>'}</ul>`;
+}
+
+function renderSettings() {
+  const s = settings.sync;
+  const p = ui.importPreview;
+  const count = live(S.txs).length;
+  return `
+    <header class="top"><strong>Settings</strong>${syncDot()}</header>
+    <section class="card">
+      <h3>Sync (GitHub, free)</h3>
+      <p class="muted">Data is stored as one JSON file in a <b>private</b> GitHub repo. Every device with the same settings stays in sync. Use a fine-grained token limited to that one repo with <i>Contents: read and write</i>.</p>
+      <label>Owner<input id="s-owner" value="${esc(s.owner)}" placeholder="github username" autocapitalize="none"></label>
+      <label>Private repo<input id="s-repo" value="${esc(s.repo)}" autocapitalize="none"></label>
+      <label>Token<input id="s-token" type="password" value="${esc(s.token)}" placeholder="github_pat_…" autocapitalize="none"></label>
+      <div class="row"><button class="primary" data-act="sync-save">Save &amp; sync</button><button data-act="sync-now">Sync now</button></div>
+      <p class="muted" id="sync-msg">${esc(syncText())}</p>
+    </section>
+    <section class="card">
+      <h3>Import from 1Money</h3>
+      <p class="muted">In 1Money export to CSV, then pick the file. Importing the same or a newer export again only adds what is new.</p>
+      <input type="file" id="imp-file" accept=".csv,text/csv,text/comma-separated-values,text/plain">
+      ${p ? `<div class="preview">
+        ${p.error ? `<p class="neg">${esc(p.error)}</p>` : `
+        <p><b>${p.rows.length}</b> transactions in file (${esc(p.range)}).<br>
+        <b class="pos">${p.plan.toAdd.length} new</b>, ${p.plan.duplicates} already imported${p.transfers ? `, ${p.transfers} transfers skipped` : ''}${p.skipped ? `, ${p.skipped} unreadable rows skipped` : ''}.</p>
+        <label>Date format in file <select id="imp-order"><option value="DMY" ${p.dateOrder === 'DMY' ? 'selected' : ''}>day/month/year</option><option value="MDY" ${p.dateOrder === 'MDY' ? 'selected' : ''}>month/day/year</option></select></label>
+        ${Object.values(S.txs).some((t) => t.importKey) ? '' : '<p class="muted">First import: built-in categories you never used will be removed.</p>'}
+        ${p.plan.newCats.length ? `<p class="muted">New categories: ${p.plan.newCats.map((c) => esc(c.name) + (c.type === 'income' ? ' (income)' : '')).join(', ')}</p>` : ''}
+        <p class="muted">Sample: ${p.plan.toAdd.slice(0, 3).map((r) => `${esc(r.date)} ${esc(r.category)} ${money(r.amount)} ${esc(r.note)}`).join(' · ') || '–'}</p>
+        <button class="primary" data-act="imp-go" ${p.plan.toAdd.length ? '' : 'disabled'}>Import ${p.plan.toAdd.length}</button>`}
+        <button data-act="imp-cancel">Close</button>
+      </div>` : ''}
+    </section>
+    <section class="card">
+      <h3>Backup &amp; move devices</h3>
+      <p class="muted">${count} transactions on this device. A backup restores by merging, so importing it twice changes nothing.</p>
+      <div class="row wrap">
+        <button data-act="exp-json">Export backup (JSON)</button>
+        <button data-act="exp-csv">Export CSV</button>
+        <label class="btn">Restore backup<input type="file" id="bk-file" accept=".json,application/json" hidden></label>
+      </div>
+    </section>
+    <section class="card">
+      <h3>Display</h3>
+      <div class="row">
+        <label>Currency symbol<input id="s-cur" value="${esc(settings.currency)}"></label>
+        <label>Currency code<input id="s-code" value="${esc(settings.currencyCode)}" autocapitalize="characters"></label>
+      </div>
+    </section>
+    <p class="muted center">Grosz · <a href="https://github.com/rafal/grosz" target="_blank" rel="noopener">source</a></p>`;
+}
+
+function syncText() {
+  const st = ui.sync;
+  if (!syncConfigured()) return 'Sync is off. Data is only on this device.';
+  if (st.state === 'running') return 'Syncing…';
+  if (st.state === 'error') return `Sync error: ${st.msg}`;
+  if (st.state === 'offline') return 'Offline, will sync when back online.';
+  return settings.lastSync ? `Last synced ${new Date(settings.lastSync).toLocaleString()}` : 'Not synced yet.';
+}
+function syncDot() {
+  if (!syncConfigured()) return '<span class="dot off" title="Sync off"></span>';
+  return `<span class="dot ${ui.sync.state}" title="${esc(syncText())}" data-act="sync-now"></span>`;
+}
+
+function render() {
+  const v = $('#view');
+  const fns = { home: renderHome, history: renderHistory, stats: renderStats, settings: renderSettings };
+  v.innerHTML = fns[ui.tab]();
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
+}
+
+// ---------- entry sheet ----------
+const entry = { mode: 'new', catId: null, txId: null };
+
+function openEntry({ catId, tx }) {
+  const dlg = $('#entry');
+  entry.mode = tx ? 'edit' : 'new';
+  entry.txId = tx?.id ?? null;
+  entry.catId = tx?.catId ?? catId;
+  const c = S.cats[entry.catId];
+  $('#entry-cat').innerHTML = `<span class="ic sm" style="background:${esc(c.color)}">${esc(c.icon)}</span> ${esc(c.name)}`;
+  $('#entry-amount').value = tx ? String(tx.amount / 100).replace('.', ',') : '';
+  $('#entry-note').value = tx?.note ?? '';
+  $('#entry-date').value = tx?.date ?? todayISO();
+  $('#entry-cur').textContent = settings.currency;
+  $('#entry-delete').hidden = !tx;
+  const sel = $('#entry-cat-select');
+  sel.hidden = !tx;
+  if (tx) sel.innerHTML = cats(tx.type).map((x) => `<option value="${x.id}" ${x.id === tx.catId ? 'selected' : ''}>${esc(x.icon)} ${esc(x.name)}</option>`).join('');
+  renderChips();
+  dlg.showModal();
+  const amt = $('#entry-amount');
+  amt.focus();
+  amt.select();
+}
+
+function renderChips() {
+  const q = normNote($('#entry-note').value).toLowerCase();
+  const sugg = noteSuggestions(S, entry.catId, 30).filter((n) => !q || (n.toLowerCase().includes(q) && n.toLowerCase() !== q)).slice(0, 8);
+  $('#entry-chips').innerHTML = sugg.map((n) => `<button type="button" class="chip">${esc(n)}</button>`).join('');
+}
+
+async function saveEntry() {
+  const amount = parseAmount($('#entry-amount').value);
+  if (!(amount > 0)) {
+    $('#entry-amount').classList.add('bad');
+    $('#entry-amount').focus();
+    return;
+  }
+  const note = normNote($('#entry-note').value);
+  const date = $('#entry-date').value || todayISO();
+  const t = Date.now();
+  if (entry.mode === 'new') {
+    const c = S.cats[entry.catId];
+    const id = uid();
+    S.txs[id] = { id, type: c.type, catId: c.id, amount, currency: settings.currencyCode, note, date, createdAt: t, updatedAt: t };
+    $('#entry').close();
+    toast(`${c.icon} ${money(amount)}${note ? ' · ' + note : ''}`, () => removeTx(id));
+  } else {
+    const old = S.txs[entry.txId];
+    const catId = $('#entry-cat-select').value || old.catId;
+    S.txs[old.id] = { ...old, amount, note, date, catId, updatedAt: t };
+    $('#entry').close();
+    toast('Updated', () => { S.txs[old.id] = { ...old, updatedAt: Date.now() }; commit(); render(); });
+  }
+  await commit();
+  render();
+}
+
+async function removeTx(id) {
+  const t = S.txs[id];
+  if (!t) return;
+  S.txs[id] = { ...t, deleted: true, updatedAt: Date.now() };
+  await commit();
+  render();
+}
+
+function bindEntry() {
+  const amt = $('#entry-amount');
+  const note = $('#entry-note');
+  amt.addEventListener('input', () => amt.classList.remove('bad'));
+  amt.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); note.focus(); }
+  });
+  note.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); saveEntry(); }
+  });
+  note.addEventListener('input', renderChips);
+  $('#entry-chips').addEventListener('click', (e) => {
+    const b = e.target.closest('.chip');
+    if (!b) return;
+    note.value = b.textContent;
+    if (parseAmount(amt.value) > 0) saveEntry();
+    else { renderChips(); amt.focus(); }
+  });
+  $('#entry-form').addEventListener('submit', (e) => { e.preventDefault(); saveEntry(); });
+  $('#entry-cancel').addEventListener('click', () => $('#entry').close());
+  $('#entry-delete').addEventListener('click', () => {
+    const id = entry.txId;
+    const old = S.txs[id];
+    $('#entry').close();
+    removeTx(id);
+    toast('Deleted', () => { S.txs[id] = { ...old, deleted: false, updatedAt: Date.now() }; commit(); render(); });
+  });
+  $('#entry-cat-select').addEventListener('change', (e) => { entry.catId = e.target.value; renderChips(); });
+  for (const id of ['#entry', '#catdlg']) {
+    $(id).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  }
+}
+
+// ---------- category sheet ----------
+const catEdit = { id: null, type: 'expense', color: PALETTE[0] };
+
+function openCat(id) {
+  const c = id ? S.cats[id] : null;
+  catEdit.id = id;
+  catEdit.type = c?.type ?? ui.type;
+  catEdit.color = c?.color ?? PALETTE[cats().length % PALETTE.length];
+  $('#cat-title').textContent = c ? 'Edit category' : `New ${catEdit.type} category`;
+  $('#cat-name').value = c?.name ?? '';
+  $('#cat-icon').value = c?.icon ?? '';
+  $('#cat-delete').hidden = !c;
+  $('#cat-up').hidden = $('#cat-down').hidden = !c;
+  renderColors();
+  $('#catdlg').showModal();
+  if (!c) $('#cat-name').focus();
+}
+function renderColors() {
+  $('#cat-colors').innerHTML = PALETTE.map((p) => `<button type="button" data-c="${p}" class="${p === catEdit.color ? 'on' : ''}" style="background:${p}" aria-label="${p}"></button>`).join('');
+}
+function bindCat() {
+  $('#cat-colors').addEventListener('click', (e) => {
+    const c = e.target.closest('button')?.dataset.c;
+    if (c) { catEdit.color = c; renderColors(); }
+  });
+  $('#cat-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('#cat-name').value.trim();
+    if (!name) return;
+    const icon = $('#cat-icon').value.trim() || name[0].toUpperCase();
+    const t = Date.now();
+    if (catEdit.id) {
+      const old = S.cats[catEdit.id];
+      S.cats[old.id] = { ...old, name, icon, color: catEdit.color, updatedAt: t };
+    } else {
+      const id = uid();
+      const order = Math.max(0, ...cats().map((c) => c.order ?? 0)) + 1;
+      S.cats[id] = { id, type: catEdit.type, name, icon, color: catEdit.color, order, updatedAt: t };
+    }
+    $('#catdlg').close();
+    await commit();
+    render();
+  });
+  $('#cat-cancel').addEventListener('click', () => $('#catdlg').close());
+  $('#cat-delete').addEventListener('click', async () => {
+    const c = S.cats[catEdit.id];
+    const used = live(S.txs).filter((t) => t.catId === c.id).length;
+    if (used && !confirm(`"${c.name}" has ${used} transactions. They stay in history but the tile is removed. Delete?`)) return;
+    S.cats[c.id] = { ...c, deleted: true, updatedAt: Date.now() };
+    $('#catdlg').close();
+    await commit();
+    render();
+  });
+  const move = async (dir) => {
+    const list = cats(S.cats[catEdit.id].type);
+    const i = list.findIndex((c) => c.id === catEdit.id);
+    const j = i + dir;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    const t = Date.now();
+    list.forEach((c, k) => { if (c.order !== k) S.cats[c.id] = { ...c, order: k, updatedAt: t }; });
+    await commit();
+    render();
+  };
+  $('#cat-up').addEventListener('click', () => move(-1));
+  $('#cat-down').addEventListener('click', () => move(1));
+}
+
+// ---------- toast ----------
+let toastTimer;
+function toast(text, undo) {
+  const el = $('#toast');
+  el.innerHTML = `<span>${esc(text)}</span>${undo ? '<button>Undo</button>' : ''}`;
+  el.hidden = false;
+  if (undo) el.querySelector('button').onclick = () => { el.hidden = true; undo(); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 4000);
+}
+
+// ---------- sync ----------
+const syncConfigured = () => !!(settings.sync.owner && settings.sync.repo && settings.sync.token);
+let syncTimer;
+let syncing = null;
+let dirtyDuringSync = false;
+
+function scheduleSync(delay = 1500) {
+  if (!syncConfigured()) return;
+  if (syncing) { dirtyDuringSync = true; return; }
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(runSync, delay);
+}
+
+async function runSync() {
+  if (!syncConfigured() || syncing) return syncing;
+  if (!navigator.onLine) { ui.sync = { state: 'offline' }; updateSyncUI(); return; }
+  ui.sync = { state: 'running' };
+  updateSyncUI();
+  dirtyDuringSync = false;
+  syncing = (async () => {
+    try {
+      const remote = makeGitHubRemote(settings.sync);
+      const { state } = await syncOnce(S, remote);
+      S = merge(S, state);
+      await store.set('state', S);
+      settings.lastSync = Date.now();
+      saveSettings();
+      ui.sync = { state: 'ok' };
+    } catch (e) {
+      ui.sync = { state: navigator.onLine ? 'error' : 'offline', msg: e.message.slice(0, 200) };
+    } finally {
+      syncing = null;
+      if (!$('#entry').open && !$('#catdlg').open) render(); else updateSyncUI();
+      if (dirtyDuringSync) scheduleSync(300);
+    }
+  })();
+  return syncing;
+}
+
+function updateSyncUI() {
+  const dot = $('.dot');
+  if (dot) dot.outerHTML = syncDot();
+  const msg = $('#sync-msg');
+  if (msg) msg.textContent = syncText();
+}
+
+// ---------- files ----------
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function previewImport(text, dateOrder) {
+  try {
+    const parsed = parse1Money(text, { dateOrder });
+    const dates = parsed.rows.map((r) => r.date).sort();
+    ui.importPreview = { text, ...parsed, plan: planImport(S, parsed.rows), range: dates.length ? `${dates[0]} → ${dates[dates.length - 1]}` : 'empty' };
+  } catch (e) {
+    ui.importPreview = { error: e.message };
+  }
+  render();
+}
+
+// ---------- events ----------
+function bindView() {
+  const v = $('#view');
+  v.addEventListener('click', async (e) => {
+    const el = e.target.closest('[data-act]');
+    if (!el) return;
+    const { act, key } = el.dataset;
+    const p = key === 'home' ? ui.home : key === 'hist' ? ui.hist : ui.stats;
+    switch (act) {
+      case 'log': if (!longPressed) openEntry({ catId: el.dataset.id }); break;
+      case 'newcat': openCat(null); break;
+      case 'type': ui.type = el.dataset.type; render(); break;
+      case 'prev': shiftPeriod(p, -1); render(); break;
+      case 'next': shiftPeriod(p, 1); render(); break;
+      case 'kind': p.kind = el.dataset.kind; render(); break;
+      case 'bynote': ui.hist.byNote = el.dataset.v === '1'; render(); break;
+      case 'note': ui.hist.query = el.dataset.note; ui.hist.byNote = false; render(); break;
+      case 'edit': openEntry({ tx: S.txs[el.dataset.id] }); break;
+      case 'catdrill':
+        Object.assign(ui.hist, { kind: ui.stats.kind, year: ui.stats.year, month: ui.stats.month, type: ui.type, catId: el.dataset.id, query: '', byNote: true });
+        switchTab('history');
+        break;
+      case 'drill':
+        if (ui.stats.kind === 'year') Object.assign(ui.stats, { kind: 'month', month: +el.dataset.k });
+        else Object.assign(ui.stats, { kind: 'year', year: +el.dataset.k });
+        render();
+        break;
+      case 'sync-save':
+        Object.assign(settings.sync, { owner: $('#s-owner').value.trim(), repo: $('#s-repo').value.trim(), token: $('#s-token').value.trim() });
+        saveSettings();
+        await runSync();
+        break;
+      case 'sync-now': await runSync(); break;
+      case 'imp-cancel': ui.importPreview = null; render(); break;
+      case 'imp-go': {
+        const plan = planImport(S, ui.importPreview.rows);
+        const firstImport = !Object.values(S.txs).some((t) => t.importKey);
+        const res = applyImport(S, plan);
+        if (firstImport) {
+          const used = new Set(live(S.txs).map((t) => t.catId));
+          for (const c of live(S.cats)) {
+            if (c.id.startsWith('default-') && !used.has(c.id)) S.cats[c.id] = { ...c, deleted: true, updatedAt: Date.now() };
+          }
+        }
+        ui.importPreview = null;
+        await commit();
+        render();
+        toast(`Imported ${res.added} transactions`);
+        break;
+      }
+      case 'exp-json': download(`grosz-backup-${todayISO()}.json`, JSON.stringify(S), 'application/json'); break;
+      case 'exp-csv': download(`grosz-${todayISO()}.csv`, txsToCSV(S), 'text/csv'); break;
+      default:
+    }
+  });
+  v.addEventListener('input', (e) => {
+    if (e.target.id === 'q') { ui.hist.query = e.target.value; $('#hist-results').innerHTML = historyResults(); }
+  });
+  v.addEventListener('change', async (e) => {
+    const t = e.target;
+    if (t.id === 'ftype') { ui.hist.type = t.value; ui.hist.catId = ''; render(); }
+    if (t.id === 'fcat') { ui.hist.catId = t.value; render(); }
+    if (t.id === 's-cur') { settings.currency = t.value.trim() || 'zł'; saveSettings(); }
+    if (t.id === 's-code') { settings.currencyCode = t.value.trim().toUpperCase() || 'PLN'; saveSettings(); }
+    if (t.id === 'imp-file' && t.files[0]) previewImport(await t.files[0].text());
+    if (t.id === 'imp-order') previewImport(ui.importPreview.text, t.value);
+    if (t.id === 'bk-file' && t.files[0]) {
+      try {
+        const data = JSON.parse(await t.files[0].text());
+        if (!data || typeof data.txs !== 'object' || typeof data.cats !== 'object') throw new Error('Not a Grosz backup file');
+        const before = live(S.txs).length;
+        S = merge(S, data);
+        await commit();
+        render();
+        toast(`Backup merged, ${live(S.txs).length - before} new transactions`);
+      } catch (err) { toast(`Restore failed: ${err.message}`); }
+    }
+  });
+
+  let pressTimer;
+  let longPressed = false;
+  v.addEventListener('pointerdown', (e) => {
+    const tile = e.target.closest('.tile[data-id]');
+    longPressed = false;
+    if (!tile) return;
+    pressTimer = setTimeout(() => { longPressed = true; navigator.vibrate?.(15); openCat(tile.dataset.id); }, 500);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave', 'scroll']) v.addEventListener(ev, () => clearTimeout(pressTimer), true);
+  v.addEventListener('contextmenu', (e) => { if (e.target.closest('.tile[data-id]')) e.preventDefault(); });
+
+  $('#tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) switchTab(b.dataset.tab);
+  });
+}
+
+function switchTab(tab) {
+  ui.tab = tab;
+  render();
+  window.scrollTo(0, 0);
+}
+
+// ---------- boot ----------
+async function boot() {
+  bindView();
+  bindEntry();
+  bindCat();
+  const saved = await store.get('state');
+  if (saved) S = merge(emptyState(), saved);
+  else {
+    seedCategories(S);
+    await store.set('state', S);
+  }
+  render();
+  store.persist();
+  if (syncConfigured()) runSync();
+  window.addEventListener('online', () => scheduleSync(100));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') scheduleSync(100);
+  });
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');
+}
+
+boot();
