@@ -302,6 +302,8 @@ function openEntry({ catId, tx }) {
   $('#entry-date').value = tx?.date ?? todayISO();
   $('#entry-cur').textContent = settings.currency;
   $('#entry-delete').hidden = !tx;
+  $('#entry-dup').hidden = !tx;
+  $('#entry-save').textContent = 'Save';
   const sel = $('#entry-cat-select');
   sel.hidden = !tx;
   if (tx) sel.innerHTML = cats(tx.type).map((x) => `<option value="${x.id}" ${x.id === tx.catId ? 'selected' : ''}>${esc(x.icon)} ${esc(x.name)}</option>`).join('');
@@ -379,6 +381,17 @@ function bindEntry() {
     $('#entry').close();
     removeTx(id);
     toast('Deleted', () => { S.txs[id] = { ...old, deleted: false, updatedAt: Date.now() }; commit(); render(); });
+  });
+  $('#entry-dup').addEventListener('click', () => {
+    entry.mode = 'new';
+    entry.txId = null;
+    $('#entry-delete').hidden = true;
+    $('#entry-dup').hidden = true;
+    $('#entry-save').textContent = 'Save copy';
+    const date = $('#entry-date');
+    date.value = todayISO();
+    date.focus();
+    try { date.showPicker(); } catch { /* the field stays focused, a tap opens it */ }
   });
   $('#entry-cat-select').addEventListener('change', (e) => { entry.catId = e.target.value; renderChips(); });
   for (const id of ['#entry', '#catdlg']) {
