@@ -674,11 +674,12 @@ function bindView() {
   });
 
   let touchStart = null;
-  v.addEventListener('touchstart', (e) => {
+  document.addEventListener('touchstart', (e) => {
     const t = e.touches[0];
-    touchStart = e.touches.length === 1 ? { x: t.clientX, y: t.clientY, t: e.timeStamp } : null;
+    const ignored = e.target.closest('dialog, #tabs, input, textarea, select');
+    touchStart = e.touches.length === 1 && !ignored ? { x: t.clientX, y: t.clientY, t: e.timeStamp } : null;
   }, { passive: true });
-  v.addEventListener('touchend', (e) => {
+  document.addEventListener('touchend', (e) => {
     const t = e.changedTouches[0];
     if (!touchStart || !t) return;
     const dir = swipeDirection(touchStart, { x: t.clientX, y: t.clientY, t: e.timeStamp }, window.innerWidth);
