@@ -1,8 +1,17 @@
 :root {
   --bg: #16181d; --panel: #20232a; --panel2: #2a2e37; --line: #333844;
   --fg: #eceef2; --muted: #9aa1ad; --accent: #4f8cff; --neg: #ff6b6b; --pos: #3ecf8e;
+  --toast-bg: #fff; --toast-fg: #111; --toast-accent: #2f6fe4; --backdrop: rgba(0, 0, 0, .55);
   --r: 14px;
   color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f3f4f7; --panel: #fff; --panel2: #e9ebf0; --line: #dcdfe6;
+    --fg: #16181d; --muted: #5f6672; --accent: #2f6fe4; --neg: #d63a3a; --pos: #16955c;
+    --toast-bg: #23262d; --toast-fg: #fff; --toast-accent: #8ab4ff; --backdrop: rgba(0, 0, 0, .35);
+    color-scheme: light;
+  }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
@@ -116,7 +125,7 @@ dialog.sheet {
   border: 0; padding: 0; margin: auto auto 0; width: 100%; max-width: 560px; background: var(--panel); color: var(--fg);
   border-radius: 20px 20px 0 0; max-height: 92dvh;
 }
-dialog.sheet::backdrop { background: rgba(0, 0, 0, .55); }
+dialog.sheet::backdrop { background: var(--backdrop); }
 dialog.sheet form { padding: 14px 14px calc(14px + env(safe-area-inset-bottom)); }
 .sheet-head { display: flex; gap: 8px; align-items: center; }
 .cat-pick { display: flex; align-items: center; gap: 8px; background: none; padding: 0; font-weight: 600; font-size: 17px; flex: 1; text-align: left; }
@@ -139,8 +148,8 @@ dialog.sheet form { padding: 14px 14px calc(14px + env(safe-area-inset-bottom));
 
 #toast {
   position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom));
-  background: #fff; color: #111; border-radius: 12px; padding: 8px 8px 8px 14px; display: flex; align-items: center; gap: 12px;
+  background: var(--toast-bg); color: var(--toast-fg); border-radius: 12px; padding: 8px 8px 8px 14px; display: flex; align-items: center; gap: 12px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, .4); z-index: 10; max-width: calc(100% - 24px); font-size: 14px;
 }
 #toast[hidden] { display: none; }
-#toast button { background: none; color: var(--accent); font-weight: 700; padding: 6px 8px; }
+#toast button { background: none; color: var(--toast-accent); font-weight: 700; padding: 6px 8px; }

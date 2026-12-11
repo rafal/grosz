@@ -1,6 +1,6 @@
-const CACHE = 'grosz-v8';
+const CACHE = 'grosz-v10';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/model.js', 'js/import1money.js', 'js/sync.js',
-  'js/store.js', 'js/categoryStyle.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+  'js/store.js', 'js/categoryStyle.js', 'js/gestures.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
   // cache: 'reload' skips the HTTP cache. GitHub Pages sends max-age=600, so without it a new

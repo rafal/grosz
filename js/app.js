@@ -5,6 +5,7 @@ import {
 import { parse1Money, planImport, applyImport } from './import1money.js';
 import { makeGitHubRemote, syncOnce } from './sync.js';
 import { restyleImported } from './categoryStyle.js';
+import { swipeDirection } from './gestures.js';
 import * as store from './store.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -22,7 +23,7 @@ const now = new Date();
 const ui = {
   tab: 'home',
   type: 'expense',
-  home: { year: now.getFullYear(), month: now.getMonth() + 1 },
+  home: { kind: 'month', year: now.getFullYear(), month: now.getMonth() + 1 },
   hist: { kind: 'month', year: now.getFullYear(), month: now.getMonth() + 1, type: '', catId: '', query: '', byNote: false },
   stats: { kind: 'month', year: now.getFullYear(), month: now.getMonth() + 1 },
   importPreview: null,
@@ -75,14 +76,14 @@ function typeSeg(current, act = 'type') {
 
 // ---------- views ----------
 function renderHome() {
-  const period = periodOf({ kind: 'month', ...ui.home });
+  const period = periodOf(ui.home);
   const txs = filterTxs(S, { period });
   const byCat = sumBy(txs, (t) => t.catId);
   const exp = txs.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
   const inc = txs.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
   const list = cats(ui.type);
   return `
-    <header class="top">${periodNav({ kind: 'month', ...ui.home }, 'home')}${syncDot()}</header>
+    <header class="top">${periodNav(ui.home, 'home')}${syncDot()}</header>
     <section class="summary">
       <div><small>Spent</small><b class="neg">${money(exp)}</b></div>
       <div><small>Income</small><b class="pos">${money(inc)}</b></div>
@@ -281,10 +282,43 @@ function render() {
   const v = $('#view');
   const fns = { home: renderHome, history: renderHistory, stats: renderStats, settings: renderSettings };
   v.innerHTML = fns[ui.tab]();
+  saveNav();
   if (ui.tab === 'settings' && 'caches' in window) {
     caches.keys().then((keys) => { const el = $('#app-version'); if (el) el.textContent = keys.join(', ').replace('grosz-', ''); });
   }
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
+}
+
+// ---------- back button ----------
+// Month changes replace the history entry instead of adding one, so back never steps through months.
+const navSnapshot = () => ({ tab: ui.tab, type: ui.type, home: { ...ui.home }, hist: { ...ui.hist }, stats: { ...ui.stats } });
+const navDepth = () => history.state?.depth ?? 0;
+function saveNav() {
+  history.replaceState({ ...navSnapshot(), depth: navDepth(), sheet: !!history.state?.sheet }, '');
+}
+function pushNav(sheet = false) {
+  history.pushState({ ...navSnapshot(), depth: navDepth() + 1, sheet }, '');
+}
+function restoreNav(state) {
+  if (!state?.tab) return false;
+  Object.assign(ui, { tab: state.tab, type: state.type, home: { ...state.home }, hist: { ...state.hist }, stats: { ...state.stats } });
+  return true;
+}
+
+let closingFromBack = false;
+function bindBack() {
+  for (const d of [$('#entry'), $('#catdlg')]) {
+    d.addEventListener('close', () => {
+      if (!closingFromBack && history.state?.sheet) history.back();
+      closingFromBack = false;
+    });
+  }
+  window.addEventListener('popstate', (e) => {
+    for (const d of [$('#entry'), $('#catdlg')]) {
+      if (d.open) { closingFromBack = true; d.close(); }
+    }
+    if (restoreNav(e.state)) render();
+  });
 }
 
 // ---------- entry sheet ----------
@@ -309,6 +343,7 @@ function openEntry({ catId, tx }) {
   if (tx) sel.innerHTML = cats(tx.type).map((x) => `<option value="${x.id}" ${x.id === tx.catId ? 'selected' : ''}>${esc(x.icon)} ${esc(x.name)}</option>`).join('');
   renderChips();
   dlg.showModal();
+  pushNav(true);
   const amt = $('#entry-amount');
   amt.focus();
   amt.select();
@@ -414,6 +449,7 @@ function openCat(id) {
   $('#cat-up').hidden = $('#cat-down').hidden = !c;
   renderColors();
   $('#catdlg').showModal();
+  pushNav(true);
   if (!c) $('#cat-name').focus();
 }
 function renderColors() {
@@ -560,11 +596,11 @@ function bindView() {
       case 'next': shiftPeriod(p, 1); render(); break;
       case 'kind': p.kind = el.dataset.kind; render(); break;
       case 'bynote': ui.hist.byNote = el.dataset.v === '1'; render(); break;
-      case 'note': ui.hist.query = el.dataset.note; ui.hist.byNote = false; render(); break;
+      case 'note': ui.hist.query = el.dataset.note; ui.hist.byNote = false; pushNav(); render(); break;
       case 'edit': openEntry({ tx: S.txs[el.dataset.id] }); break;
       case 'catdrill':
         Object.assign(ui.hist, { kind: ui.stats.kind, year: ui.stats.year, month: ui.stats.month, type: ui.type, catId: el.dataset.id, query: '', byNote: true });
-        switchTab('history');
+        switchTab('history', { drill: true });
         break;
       case 'drill':
         if (ui.stats.kind === 'year') Object.assign(ui.stats, { kind: 'month', month: +el.dataset.k });
@@ -625,12 +661,33 @@ function bindView() {
 
   let pressTimer;
   let longPressed = false;
+  let pressStart = null;
   v.addEventListener('pointerdown', (e) => {
     const tile = e.target.closest('.tile[data-id]');
     longPressed = false;
+    pressStart = { x: e.clientX, y: e.clientY };
     if (!tile) return;
     pressTimer = setTimeout(() => { longPressed = true; navigator.vibrate?.(15); openCat(tile.dataset.id); }, 500);
   });
+  v.addEventListener('pointermove', (e) => {
+    if (pressStart && Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) > 10) clearTimeout(pressTimer);
+  });
+
+  let touchStart = null;
+  v.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    touchStart = e.touches.length === 1 ? { x: t.clientX, y: t.clientY, t: e.timeStamp } : null;
+  }, { passive: true });
+  v.addEventListener('touchend', (e) => {
+    const t = e.changedTouches[0];
+    if (!touchStart || !t) return;
+    const dir = swipeDirection(touchStart, { x: t.clientX, y: t.clientY, t: e.timeStamp }, window.innerWidth);
+    touchStart = null;
+    const p = { home: ui.home, history: ui.hist, stats: ui.stats }[ui.tab];
+    if (!dir || !p || p.kind === 'all') return;
+    shiftPeriod(p, dir);
+    render();
+  }, { passive: true });
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave', 'scroll']) v.addEventListener(ev, () => clearTimeout(pressTimer), true);
   v.addEventListener('contextmenu', (e) => { if (e.target.closest('.tile[data-id]')) e.preventDefault(); });
 
@@ -640,8 +697,15 @@ function bindView() {
   });
 }
 
-function switchTab(tab) {
+// Tabs other than Categories sit one step above it, so back from any of them returns to Categories.
+function switchTab(tab, { drill = false } = {}) {
+  if (tab === 'home' && !drill && navDepth() > 0 && !history.state?.sheet) {
+    history.go(-navDepth());
+    return;
+  }
+  const leavingHome = ui.tab === 'home' && tab !== 'home';
   ui.tab = tab;
+  if (drill || leavingHome) pushNav();
   render();
   window.scrollTo(0, 0);
 }
@@ -651,6 +715,8 @@ async function boot() {
   bindView();
   bindEntry();
   bindCat();
+  bindBack();
+  restoreNav(history.state);
   const saved = await store.get('state');
   if (saved) S = merge(emptyState(), saved);
   else seedCategories(S);
