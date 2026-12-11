@@ -9,7 +9,7 @@ const NOV = [
   '01.11.2026,Expense,Karta,Groceries,"50,00",PLN,"50,00",PLN,,biedronka',
   '01.11.2026,Expense,Karta,Groceries,"50,00",PLN,"50,00",PLN,,biedronka',
   '02.11.2026,Expense,Karta,Restaurants,"12,50",PLN,"12,50",PLN,,"kawa, mała"',
-  '10.11.2026,Income,Salary,Karta,"8 000,00",PLN,"8 000,00",PLN,,',
+  '10.11.2026,Income,Karta,Salary,"8 000,00",PLN,"8 000,00",PLN,,',
   '15.11.2026,Transfer,Karta,Gotówka,"100,00",PLN,"100,00",PLN,,',
 ].join('\n');
 const DEC = NOV + '\n' + [
@@ -24,7 +24,7 @@ function importText(state, text) {
   return plan;
 }
 
-test('parses 1Money rows, skips transfers, finds income category on the from side', () => {
+test('parses 1Money rows, skips transfers, reads income category from the to side', () => {
   const p = parse1Money(NOV);
   assert.equal(p.rows.length, 4);
   assert.equal(p.transfers, 1);
@@ -97,4 +97,26 @@ test('number and amount parsing', () => {
   assert.equal(parseAmount('50'), 5000);
   assert.ok(Number.isNaN(parseAmount('5,123')));
   assert.ok(Number.isNaN(parseAmount('abc')));
+});
+
+test('real export layout: income into an account not used for expenses, trailing balance table', () => {
+  const text = [
+    '"DATE","TYPE","FROM ACCOUNT","TO ACCOUNT / TO CATEGORY","AMOUNT","CURRENCY","AMOUNT 2","CURRENCY 2","TAGS","NOTES"',
+    '"02.03.2024","Expense","Gotówka","Książki","3","EUR","4.50","USD","","multi',
+    'line  "',
+    '"01.03.2024","Income","Konto oszczędnościowe","Premia","20","PLN","20","PLN","",""',
+    ',', ',',
+    '"NAME","BALANCE","CURRENCY"',
+    '"Gotówka","6","EUR"',
+    '"Konto oszczędnościowe","10","PLN"',
+    ',',
+  ].join('\n');
+  const p = parse1Money(text);
+  assert.equal(p.skipped, 0);
+  assert.deepEqual(p.rows.map((r) => [r.type, r.category, r.note]), [['expense', 'Książki', 'multi line'], ['income', 'Premia', '']]);
+});
+
+test('legacy layout where income comes from the category is still read correctly', () => {
+  const text = [HEADER, '01.11.2026,Expense,Karta,Groceries,5,PLN,5,PLN,,', '10.11.2026,Income,Salary,Karta,100,PLN,100,PLN,,'].join('\n');
+  assert.equal(parse1Money(text).rows[1].category, 'Salary');
 });

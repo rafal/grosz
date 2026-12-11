@@ -111,9 +111,13 @@ export function parse1Money(text, { dateOrder } = {}) {
   const order = dateOrder ?? detectDateOrder(body.map((r) => r[col.date]));
 
   const raw = [];
+  const accounts = new Set();
   let skipped = 0;
   let transfers = 0;
+  let inAccountTable = false;
   for (const r of body) {
+    if (norm(r[0]) === 'NAME') { inAccountTable = true; continue; }
+    if (inAccountTable) { if (r[0]?.trim()) accounts.add(r[0].trim()); continue; }
     const type = TYPE_MAP[norm(r[col.type])];
     const date = parseDate(r[col.date], order);
     const amount = parseNumber(r[col.amount]);
@@ -126,12 +130,11 @@ export function parse1Money(text, { dateOrder } = {}) {
       currency: (r[col.currency] ?? '').trim() || 'PLN', note: normNote(r[col.notes]) });
   }
 
-  // Expense rows go account -> category, income rows go category -> account.
-  // Accounts are learned from expense rows so an income row can tell which side is its category.
-  const accounts = new Set(raw.filter((x) => x.type === 'expense').map((x) => x.from));
+  // Real exports put the category in TO for income too (Santander -> Gifts). Swap only when TO is
+  // provably an account, learned from the trailing balance table and from expense rows.
+  for (const x of raw) if (x.type === 'expense') accounts.add(x.from);
   const rows = raw.map(({ from, to, ...x }) => {
-    let category = x.type === 'expense' ? to : from;
-    if (x.type === 'income' && accounts.has(from) && !accounts.has(to)) category = to;
+    const category = x.type === 'income' && accounts.has(to) && !accounts.has(from) ? from : to;
     return { ...x, category: category || 'Other' };
   });
   return { rows, skipped, transfers, dateOrder: order };
