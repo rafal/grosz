@@ -5,7 +5,7 @@ import {
 import { parse1Money, planImport, applyImport } from './import1money.js';
 import { makeGitHubRemote, syncOnce } from './sync.js';
 import { restyleImported } from './categoryStyle.js';
-import { swipeDirection } from './gestures.js';
+import { dragAxis, releaseDirection, startsAtEdge } from './gestures.js';
 import { limitStatus, debtBalance, debtSplit, findPlan, savedSoFar, projectPlan, daysLater, crossedMilestone, matchesDebt } from './plan.js';
 import * as store from './store.js';
 
@@ -816,8 +816,8 @@ function bindView() {
       case 'catedit': openCat(el.dataset.id); break;
       case 'plan-save': savePlan(); await commit(); render(); toast('Plan saved'); break;
       case 'type': ui.type = el.dataset.type; render(); break;
-      case 'prev': shiftPeriod(p, -1); render(); break;
-      case 'next': shiftPeriod(p, 1); render(); break;
+      case 'prev': changePeriod(p, -1); break;
+      case 'next': changePeriod(p, 1); break;
       case 'kind': p.kind = el.dataset.kind; render(); break;
       case 'bynote': ui.hist.byNote = el.dataset.v === '1'; render(); break;
       case 'note': ui.hist.query = el.dataset.note; ui.hist.byNote = false; pushNav(); render(); break;
@@ -898,21 +898,30 @@ function bindView() {
   });
 
   let touchStart = null;
+  let axis = null;
+  const swipePeriod = () => { const p = { home: ui.home, history: ui.hist, stats: ui.stats }[ui.tab]; return p && p.kind !== 'all' ? p : null; };
   document.addEventListener('touchstart', (e) => {
     const t = e.touches[0];
     const ignored = e.target.closest('dialog, #tabs, input, textarea, select');
     touchStart = e.touches.length === 1 && !ignored ? { x: t.clientX, y: t.clientY, t: e.timeStamp } : null;
+    axis = null;
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!touchStart || axis === 'y' || !swipePeriod() || startsAtEdge(touchStart, window.innerWidth)) return;
+    const t = e.touches[0];
+    axis ??= dragAxis(touchStart, { x: t.clientX, y: t.clientY });
+    if (axis === 'x') dragView(t.clientX - touchStart.x);
   }, { passive: true });
   document.addEventListener('touchend', (e) => {
     const t = e.changedTouches[0];
     if (!touchStart || !t) return;
-    const dir = swipeDirection(touchStart, { x: t.clientX, y: t.clientY, t: e.timeStamp }, window.innerWidth);
+    const dir = releaseDirection(touchStart, { x: t.clientX, y: t.clientY, t: e.timeStamp }, window.innerWidth, axis);
     touchStart = null;
-    const p = { home: ui.home, history: ui.hist, stats: ui.stats }[ui.tab];
-    if (!dir || !p || p.kind === 'all') return;
-    shiftPeriod(p, dir);
-    render();
+    const p = swipePeriod();
+    if (!dir || !p) { if (axis === 'x') settleView(); return; }
+    changePeriod(p, dir);
   }, { passive: true });
+  document.addEventListener('touchcancel', () => { if (touchStart && axis === 'x') settleView(); touchStart = null; }, { passive: true });
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave', 'scroll']) v.addEventListener(ev, () => clearTimeout(pressTimer), true);
   v.addEventListener('contextmenu', (e) => { if (e.target.closest('.tile[data-id]')) e.preventDefault(); });
 
@@ -923,6 +932,32 @@ function bindView() {
 }
 
 // Tabs other than Categories sit one step above it, so back from any of them returns to Categories.
+// ---------- month change motion ----------
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function dragView(dx) {
+  if (reduceMotion()) return;
+  const v = $('#view');
+  v.style.transition = 'none';
+  v.style.transform = `translateX(${dx * 0.6}px)`;
+  v.style.opacity = String(1 - Math.min(0.5, Math.abs(dx) / 500));
+}
+function settleView() {
+  const v = $('#view');
+  if (!v.style.transform) return;
+  v.style.transition = 'transform .15s ease-out, opacity .15s ease-out';
+  v.style.transform = '';
+  v.style.opacity = '';
+}
+function changePeriod(p, dir) {
+  shiftPeriod(p, dir);
+  render();
+  const v = $('#view');
+  v.style.transition = '';
+  v.style.transform = '';
+  v.style.opacity = '';
+  if (!reduceMotion()) v.animate([{ transform: `translateX(${dir * 30}%)`, opacity: 0.2 }, { transform: 'none', opacity: 1 }], { duration: 180, easing: 'ease-out' });
+}
+
 function switchTab(tab, { drill = false } = {}) {
   if (tab === 'home' && !drill && navDepth() > 0 && !history.state?.sheet) {
     history.go(-navDepth());
