@@ -25,19 +25,28 @@ export function debtPayments(state, cat, debt) {
   return live(state.txs).filter((t) => t.catId === cat.id && t.date > debt.asOf && matchesDebt(debt, t.note));
 }
 
-// Interest is added at the end of every month that has fully passed since asOf; payments reduce it as logged.
-export function debtBalance(state, cat, debt, today) {
+// Like an annuity installment: a month's payments first cover that month's interest on the
+// remaining principal, and only the rest lowers the principal. Balances are principal only.
+export function debtSplit(state, cat, debt, today, amount = 0, excludeId = null) {
   const paid = new Map();
-  for (const t of debtPayments(state, cat, debt)) paid.set(monthKey(t.date), (paid.get(monthKey(t.date)) ?? 0) + t.amount);
-  const current = monthKey(today);
-  let bal = debt.balance;
-  for (let k = monthKey(debt.asOf); k <= current; k = nextMonth(k)) {
-    bal -= paid.get(k) ?? 0;
-    if (k < current) bal += Math.max(0, bal) * debt.rate / 1200;
-    if (bal <= 0) return 0;
+  for (const t of debtPayments(state, cat, debt)) {
+    if (t.date > today || t.id === excludeId) continue;
+    paid.set(monthKey(t.date), (paid.get(monthKey(t.date)) ?? 0) + t.amount);
   }
-  return Math.round(bal);
+  const current = monthKey(today);
+  let principal = debt.balance;
+  for (const k of [...paid.keys()].filter((k) => k < current).sort()) {
+    principal = Math.max(0, principal - Math.max(0, paid.get(k) - principal * debt.rate / 1200));
+  }
+  const interest = principal * debt.rate / 1200;
+  const already = paid.get(current) ?? 0;
+  const before = Math.max(0, principal - Math.max(0, already - interest));
+  const after = Math.max(0, principal - Math.max(0, already + amount - interest));
+  const toInterest = Math.min(amount, Math.max(0, interest - already));
+  return { before: Math.round(before), after: Math.round(after), toInterest: Math.round(toInterest), toPrincipal: Math.round(before - after) };
 }
+
+export const debtBalance = (state, cat, debt, today) => debtSplit(state, cat, debt, today).before;
 
 export function findPlan(state) {
   const all = live(state.cats);

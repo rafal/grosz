@@ -6,7 +6,7 @@ import { parse1Money, planImport, applyImport } from './import1money.js';
 import { makeGitHubRemote, syncOnce } from './sync.js';
 import { restyleImported } from './categoryStyle.js';
 import { swipeDirection } from './gestures.js';
-import { limitStatus, debtBalance, findPlan, savedSoFar, projectPlan, daysLater, crossedMilestone, matchesDebt } from './plan.js';
+import { limitStatus, debtBalance, debtSplit, findPlan, savedSoFar, projectPlan, daysLater, crossedMilestone, matchesDebt } from './plan.js';
 import * as store from './store.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -32,6 +32,7 @@ const ui = {
 };
 
 const money = (m) => formatMinor(m, settings.currency);
+const approx = (m) => money(Math.round(m / 100) * 100);
 const cats = (type) => live(S.cats).filter((c) => !type || c.type === type).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
 async function commit() {
@@ -144,7 +145,7 @@ function planCard(plan) {
   return `<button class="plancard" data-act="plan">
     ${plan.savings ? `<div class="pc-row"><span>${esc(plan.savings.icon)} ${esc(plan.savings.name)}</span><span>${money(n.saved)} / ${money(n.target)}</span></div>
     <div class="bar"><i style="width:${pct(n.saved, n.target)}%;background:${esc(plan.savings.color)}"></i></div>` : ''}
-    ${plan.debtCat ? `<div class="pc-row"><span>${esc(plan.debtCat.icon)} ${n.debtNow > 0 ? `${money(n.debtNow)} debt left` : 'Debt-free 🎉'}</span><span>${n.debtNow > 0 ? `free ~${monthLabel(n.proj.debtFree)}` : ''}</span></div>
+    ${plan.debtCat ? `<div class="pc-row"><span>${esc(plan.debtCat.icon)} ${n.debtNow > 0 ? `${approx(n.debtNow)} debt left` : 'Debt-free 🎉'}</span><span>${n.debtNow > 0 ? `free ~${monthLabel(n.proj.debtFree)}` : ''}</span></div>
     <div class="bar"><i style="width:${pct(n.debtStart - n.debtNow, n.debtStart)}%;background:var(--pos)"></i></div>` : ''}
   </button>`;
 }
@@ -165,7 +166,7 @@ function renderPlan() {
   const debtRows = [...n.debts].sort((a, b) => b.rate - a.rate).map((d) => `
       <li>
         <div class="bl"><span><b>${esc(d.name)}</b> <small>${d.rate}%</small> ${d === firstUnpaid && n.saved >= n.target ? '<span class="badge">overpay this</span>' : d === firstUnpaid ? '<span class="badge soft">next to overpay</span>' : ''}</span>
-        <span>${d.now > 0 ? `≈ ${money(d.now)}` : 'paid off 🎉'}</span></div>
+        <span>${d.now > 0 ? `≈ ${approx(d.now)}` : 'paid off 🎉'}</span></div>
         <div class="bar"><i style="width:${pct(d.balance - d.now, d.balance)}%;background:var(--pos)"></i></div>
         <small class="muted">${money(d.payment)}/month · ${d.now > 0 ? `gone ~${monthLabel(n.proj.doneAt[d.id])}` : ''}</small>
       </li>`).join('');
@@ -195,7 +196,7 @@ function renderPlan() {
     ${plan.debtCat ? `<section class="card">
       <h3>${esc(plan.debtCat.icon)} Debts · ${n.debtNow > 0 ? `free ~${monthLabel(n.proj.debtFree)}` : 'none left 🎉'}</h3>
       <ul class="bars">${debtRows}</ul>
-      <p class="muted">Log every payment, overpayments too, in ${esc(plan.debtCat.name)} with the loan's name in the note (${n.debts.map((d) => `"${esc(d.name)}"`).join(', ')}). Balances are estimates, correct them below from your bank app any time.</p>
+      <p class="muted">Log every payment, overpayments too, in ${esc(plan.debtCat.name)} with the loan's name in the note (${n.debts.map((d) => `"${esc(d.name)}"`).join(', ')}). Each month's payments pay that month's interest first, only the rest lowers the debt, so a regular installment lowers it by much less than its amount and an overpayment counts in full. Balances are what's left to repay, estimated, correct them below from your bank app any time.</p>
     </section>` : ''}
     ${limitRows ? `<section class="card"><h3>Limits this month</h3><ul class="bars">${limitRows}</ul><p class="muted">Limits only show where you stand. Long-press a category tile, or tap a row here, to change one.</p></section>` : ''}
     <section class="card">
@@ -518,8 +519,9 @@ function entryHint() {
   if (c.debts?.length) {
     const d = c.debts.find((x) => matchesDebt(x, note));
     if (!d) return { cls: '', text: `Put ${c.debts.map((x) => `"${x.name}"`).join(' or ')} in the note to count it toward that loan` };
-    const nowBal = debtBalance(S, c, d, todayISO());
-    return { cls: 'good', text: `${d.name} ≈ ${money(nowBal)} → ${money(Math.max(0, nowBal - amount))}` };
+    const sp = debtSplit(S, c, d, date, amount, entry.txId);
+    const split = !amount ? '' : sp.toInterest ? `${approx(sp.toInterest)} interest, ${approx(amount - sp.toInterest)} off the debt · ` : `all ${money(amount)} off the debt · `;
+    return { cls: 'good', text: `${d.name}: ${split}≈ ${approx(sp.before)} → ${approx(sp.after)}` };
   }
   const parts = [];
   let cls = '';

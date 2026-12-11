@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { limitStatus, debtBalance, findPlan, savedSoFar, projectPlan, daysLater, crossedMilestone } from '../js/plan.js';
+import { limitStatus, debtBalance, debtSplit, findPlan, savedSoFar, projectPlan, daysLater, crossedMilestone } from '../js/plan.js';
 
 const zl = (n) => n * 100;
 const tx = (id, catId, date, amount, note = '') => [id, { id, type: 'expense', catId, date, amount: zl(amount), note, updatedAt: 1 }];
@@ -17,16 +17,37 @@ const debtCat = { id: 'k', type: 'expense', name: 'Loans', debts: [
   { id: 'a', name: 'BankA', balance: zl(10000), asOf: '2027-01-15', rate: 12, payment: zl(500), match: 'banka' },
 ] };
 
-test('debt balance counts only matching payments after the start date and adds monthly interest', () => {
+test('an installment pays the month\'s interest first, only the rest lowers the debt', () => {
   const state = { cats: { k: debtCat }, txs: Object.fromEntries([
     tx('t0', 'k', '2027-01-10', 999, 'BankA'),
     tx('t1', 'k', '2027-01-20', 500, 'BankA rata'),
     tx('t2', 'k', '2027-01-21', 300, 'other loan'),
-    tx('t3', 'k', '2027-02-20', 2500, 'banka nadpłata'),
   ]) };
-  assert.equal(debtBalance(state, debtCat, debtCat.debts[0], '2027-01-31'), zl(9500));
-  assert.equal(debtBalance(state, debtCat, debtCat.debts[0], '2027-02-28'), zl(9500 * 1.01 - 2500));
-  assert.equal(debtBalance(state, debtCat, debtCat.debts[0], '2027-03-05'), Math.round(zl((9500 * 1.01 - 2500) * 1.01)));
+  assert.equal(debtBalance(state, debtCat, debtCat.debts[0], '2027-01-31'), zl(9600));
+});
+
+test('an overpayment in the same month goes fully to the debt, next month interest is on the lower debt', () => {
+  const state = { cats: { k: debtCat }, txs: Object.fromEntries([
+    tx('t1', 'k', '2027-01-20', 500, 'BankA'),
+    tx('t2', 'k', '2027-01-25', 2500, 'banka nadpłata'),
+    tx('t3', 'k', '2027-02-20', 500, 'BankA'),
+  ]) };
+  assert.equal(debtBalance(state, debtCat, debtCat.debts[0], '2027-01-31'), zl(7100));
+  assert.equal(debtBalance(state, debtCat, debtCat.debts[0], '2027-02-28'), zl(7100 - (500 - 71)));
+});
+
+test('a month paying less than its interest does not lower the debt, a future-dated payment is not counted yet', () => {
+  const state = { cats: { k: debtCat }, txs: Object.fromEntries([tx('t1', 'k', '2027-01-20', 60, 'BankA'), tx('t2', 'k', '2027-03-01', 500, 'BankA')]) };
+  assert.equal(debtBalance(state, debtCat, debtCat.debts[0], '2027-02-15'), zl(10000));
+});
+
+test('the split shows how much of a new payment is interest and how much lowers the debt', () => {
+  const d = debtCat.debts[0];
+  const none = { cats: { k: debtCat }, txs: {} };
+  assert.deepEqual(debtSplit(none, debtCat, d, '2027-01-31', zl(500)), { before: zl(10000), after: zl(9600), toInterest: zl(100), toPrincipal: zl(400) });
+  const paidInstallment = { cats: { k: debtCat }, txs: Object.fromEntries([tx('t1', 'k', '2027-01-20', 500, 'BankA')]) };
+  assert.deepEqual(debtSplit(paidInstallment, debtCat, d, '2027-01-31', zl(2000)), { before: zl(9600), after: zl(7600), toInterest: 0, toPrincipal: zl(2000) });
+  assert.deepEqual(debtSplit(paidInstallment, debtCat, d, '2027-01-31', zl(500), 't1'), { before: zl(10000), after: zl(9600), toInterest: zl(100), toPrincipal: zl(400) });
 });
 
 test('a debt paid off in full stays at zero', () => {
