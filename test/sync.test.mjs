@@ -67,6 +67,7 @@ test('no push when nothing changed', async () => {
 test('GitHub remote round-trips UTF-8 and falls back to raw for big files', async () => {
   const files = {};
   const fetchImpl = async (url, opts = {}) => {
+    if (url.endsWith('/repos/o/r') || url.endsWith('/repos/o/r/contents/')) return Response.json({});
     const f = files[url];
     if (opts.method === 'PUT') {
       const body = JSON.parse(opts.body);
@@ -85,4 +86,35 @@ test('GitHub remote round-trips UTF-8 and falls back to raw for big files', asyn
   await syncOnce(s, remote);
   const back = await remote.read();
   assert.equal(live(back.data.txs)[0].note, 'żabka – ąęś');
+});
+
+function fakeGitHub({ repoVisible = true, contents = 'write', token = 'ok' }) {
+  const repoUrl = 'https://api.github.com/repos/o/r';
+  return async (url, opts = {}) => {
+    if (token === 'bad') return new Response('Bad credentials', { status: 401 });
+    if (!repoVisible) return new Response('Not Found', { status: 404 });
+    if (url === repoUrl) return Response.json({ private: true });
+    if (contents === 'none') return new Response('Not Found', { status: 404 });
+    if (url === `${repoUrl}/contents/`) return Response.json([{ name: 'README.md' }]);
+    if (opts.method === 'PUT') {
+      return contents === 'read'
+        ? new Response('Resource not accessible by personal access token', { status: 403 })
+        : Response.json({ content: { sha: 's1' } });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+}
+
+const syncWith = (cfg) => {
+  const s = emptyState();
+  addTx(s, 'x');
+  return syncOnce(s, makeGitHubRemote({ owner: 'o', repo: 'r', token: 't', fetchImpl: fakeGitHub(cfg) }));
+};
+
+test('sync errors name the token problem instead of a bare 404', async () => {
+  await assert.rejects(syncWith({ repoVisible: false }), /cannot see o\/r.*Only select repositories/);
+  await assert.rejects(syncWith({ contents: 'none' }), /can see o\/r but not its files.*Contents, Read and write/);
+  await assert.rejects(syncWith({ contents: 'read' }), /can read o\/r but not write/);
+  await assert.rejects(syncWith({ token: 'bad' }), /expired or mistyped/);
+  assert.equal((await syncWith({})).pushed, true);
 });
