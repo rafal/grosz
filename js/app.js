@@ -4,6 +4,7 @@ import {
 } from './model.js';
 import { parse1Money, planImport, applyImport } from './import1money.js';
 import { makeGitHubRemote, syncOnce } from './sync.js';
+import { restyleImported } from './categoryStyle.js';
 import * as store from './store.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -639,11 +640,10 @@ async function boot() {
   bindCat();
   const saved = await store.get('state');
   if (saved) S = merge(emptyState(), saved);
-  else {
-    seedCategories(S);
-    await store.set('state', S);
-  }
+  else seedCategories(S);
+  const restyled = restyleImported(S);
   render();
+  if (!saved || restyled) commit();
   store.persist();
   if (syncConfigured()) runSync();
   window.addEventListener('online', () => scheduleSync(100));

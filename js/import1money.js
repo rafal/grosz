@@ -1,4 +1,5 @@
 import { uid, live, normNote, PALETTE } from './model.js';
+import { styleFor } from './categoryStyle.js';
 
 export function parseCSV(text) {
   text = text.replace(/^﻿/, '');
@@ -191,8 +192,8 @@ export function applyImport(state, plan, now = Date.now()) {
     if (findCat(state, type, name)) continue;
     const id = uid();
     order++;
-    state.cats[id] = { id, type, name, icon: name.slice(0, 1).toUpperCase(), color: PALETTE[order % PALETTE.length],
-      order, aliases: [name], updatedAt: now };
+    const style = styleFor(name, type) ?? { icon: name.slice(0, 1).toUpperCase(), color: PALETTE[order % PALETTE.length] };
+    state.cats[id] = { id, type, name, ...style, order, aliases: [name], updatedAt: now };
   }
   const catIds = new Set();
   for (const r of plan.toAdd) {

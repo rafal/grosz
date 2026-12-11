@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse1Money, planImport, applyImport, parseNumber, detectDateOrder } from '../js/import1money.js';
 import { emptyState, seedCategories, live, parseAmount } from '../js/model.js';
+import { styleFor, restyleImported } from '../js/categoryStyle.js';
 
 const HEADER = 'DATE,TYPE,FROM ACCOUNT,TO ACCOUNT / TO CATEGORY,AMOUNT,CURRENCY,AMOUNT 2,CURRENCY 2,TAGS,NOTES';
 const NOV = [
@@ -145,4 +146,30 @@ test('Polish 1Money export: localised headers, types and balance table', () => {
 test('unknown header language falls back to 1Money column order', () => {
   const text = ['"D","T","F","C","A","CUR","A2","CUR2","TAGS","N"', '"1.2.2026","Expense","Karta","Food","5","PLN","5","PLN","","x"'].join('\n');
   assert.deepEqual(parse1Money(text).rows.map((r) => [r.category, r.note]), [['Food', 'x']]);
+});
+
+test('categories get icons that match their meaning', () => {
+  const icon = (name, type = 'expense') => styleFor(name, type)?.icon;
+  assert.equal(icon('Artykuły spożywcze'), '🛒');
+  assert.equal(icon('Restauracja'), '🍽️');
+  assert.equal(icon('Elektronika'), '💻');
+  assert.equal(icon('Rachunki'), '🧾');
+  assert.equal(icon('Kredyt'), '🏦');
+  assert.equal(icon('Zdrowie'), '💊');
+  assert.equal(icon('Inne'), '📦');
+  assert.equal(icon('Zosia'), '❤️');
+  assert.equal(icon('Wynagrodzenie', 'income'), '💼');
+  assert.equal(icon('Olx', 'income'), '🏷️');
+  assert.equal(icon('Other', 'income'), '💰');
+  assert.equal(styleFor('xyz qq', 'expense'), null);
+});
+
+test('restyling replaces placeholder letters only and leaves custom icons alone', () => {
+  const s = emptyState();
+  s.cats.a = { id: 'a', type: 'expense', name: 'Dom', icon: 'D', color: '#000', updatedAt: 1 };
+  s.cats.b = { id: 'b', type: 'expense', name: 'Zdrowie', icon: '🩺', color: '#123', updatedAt: 1 };
+  s.cats.c = { id: 'c', type: 'expense', name: 'Qwz qq', icon: 'Q', color: '#000', updatedAt: 1 };
+  assert.equal(restyleImported(s, 5), 1);
+  assert.deepEqual([s.cats.a.icon, s.cats.a.updatedAt, s.cats.b.icon, s.cats.c.icon], ['🏠', 5, '🩺', 'Q']);
+  assert.equal(restyleImported(s, 9), 0);
 });

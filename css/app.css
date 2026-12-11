@@ -118,8 +118,6 @@ dialog.sheet {
 }
 dialog.sheet::backdrop { background: rgba(0, 0, 0, .55); }
 dialog.sheet form { padding: 14px 14px calc(14px + env(safe-area-inset-bottom)); }
-dialog[open] { animation: up .14s ease-out; }
-@keyframes up { from { transform: translateY(30px); opacity: .5; } }
 .sheet-head { display: flex; gap: 8px; align-items: center; }
 .cat-pick { display: flex; align-items: center; gap: 8px; background: none; padding: 0; font-weight: 600; font-size: 17px; flex: 1; text-align: left; }
 #entry-date { width: auto; padding: 6px 8px; font-size: 14px; }
